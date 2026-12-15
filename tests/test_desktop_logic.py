@@ -45,6 +45,8 @@ from desktop_app import (
     _save_history,
     _write_lab_report,
     _read_update_manifest,
+    _github_release_to_manifest,
+    _is_github_release_api,
     _version_tuple,
 )
 from pathlib import Path
@@ -510,6 +512,53 @@ class DesktopLogicTests(unittest.TestCase):
             manifest = _read_update_manifest()
         self.assertEqual(manifest["installer_url"], "https://updates.example/releases/ClipLink-Setup.exe")
         self.assertGreater(_version_tuple(manifest["version"]), _version_tuple("0.4.6"))
+
+    def test_github_release_is_shaped_like_a_manifest(self):
+        payload = {
+            "tag_name": "v0.4.18",
+            "body": "Correções e melhorias.",
+            "assets": [
+                {"name": "ClipLink-Setup.msi", "browser_download_url": "https://github.com/x/y/releases/download/v0.4.18/ClipLink-Setup.msi", "digest": "sha256:" + "b" * 64},
+                {"name": "ClipLink-Setup.exe", "browser_download_url": "https://github.com/x/y/releases/download/v0.4.18/ClipLink-Setup.exe", "digest": "sha256:" + "a" * 64},
+            ],
+        }
+        manifest = _github_release_to_manifest(payload)
+        self.assertEqual(manifest["version"], "0.4.18")
+        self.assertTrue(manifest["installer_url"].endswith("ClipLink-Setup.exe"))
+        self.assertEqual(manifest["sha256"], "a" * 64)
+
+    def test_github_release_requires_an_exe_asset_with_digest(self):
+        with self.assertRaises(RuntimeError):
+            _github_release_to_manifest({"tag_name": "v0.4.18", "assets": [
+                {"name": "notas.txt", "browser_download_url": "https://github.com/x/y/notas.txt"},
+            ]})
+        with self.assertRaises(RuntimeError):
+            _github_release_to_manifest({"tag_name": "v0.4.18", "assets": [
+                {"name": "ClipLink-Setup.exe", "browser_download_url": "https://github.com/x/y/ClipLink-Setup.exe"},
+            ]})
+        with self.assertRaises(RuntimeError):
+            _github_release_to_manifest({"tag_name": "nao-versao", "assets": []})
+
+    def test_github_release_api_url_is_recognised_and_read(self):
+        self.assertTrue(_is_github_release_api("https://api.github.com/repos/o/r/releases/latest"))
+        self.assertFalse(_is_github_release_api("https://raw.githubusercontent.com/o/r/main/update-manifest.json"))
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_a): return False
+            def read(self, _size):
+                return json.dumps({
+                    "tag_name": "v0.5.0",
+                    "assets": [{"name": "ClipLink-Setup.exe",
+                                "browser_download_url": "https://github.com/o/r/releases/download/v0.5.0/ClipLink-Setup.exe",
+                                "digest": "sha256:" + "c" * 64}],
+                }).encode()
+
+        with patch.dict(os.environ, {"CLIPLINK_UPDATE_URL": "https://api.github.com/repos/o/r/releases/latest"}), \
+                patch("desktop_app._safe_urlopen", return_value=Response()):
+            manifest = _read_update_manifest()
+        self.assertEqual(manifest["version"], "0.5.0")
+        self.assertEqual(manifest["sha256"], "c" * 64)
 
     def test_update_manifest_requires_https_and_sha256(self):
         with patch.dict(os.environ, {"CLIPLINK_UPDATE_URL": "http://updates.example/update.json"}):

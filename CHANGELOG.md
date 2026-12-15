@@ -2,6 +2,8 @@
 
 ## 0.4.18
 
+- Canal de atualização passou a ler o último release do GitHub direto pela API: publicar um release com o instalador ClipLink-Setup.exe já basta para todos os apps instalados se atualizarem — a versão vem da tag e o SHA-256 vem do checksum (digest) que o GitHub fornece, sem precisar editar o update-manifest.json a cada versão. Um manifesto estático ainda pode ser usado via CLIPLINK_UPDATE_URL.
+
 - O botão "Colar" agora cola e já analisa o link numa ação só, quando o conteúdo da área de transferência é um link válido; se não for, apenas cola.
 - O formato (MP4/MP3/Imagem) e a qualidade escolhidos passam a ser lembrados entre as sessões.
 - O histórico de downloads passou a guardar o link de origem: cada item recente ganha um botão "Baixar de novo" que recoloca o link e reanalisa. Links salvos antigos (sem URL) continuam só com "Abrir".

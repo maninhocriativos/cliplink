@@ -1608,6 +1608,55 @@ def _update_manifest_url() -> str:
     return os.environ.get("CLIPLINK_UPDATE_URL", UPDATE_MANIFEST_URL).strip()
 
 
+def _github_release_to_manifest(payload: dict[str, Any]) -> dict[str, Any]:
+    """Shape a GitHub /releases/latest response like the static manifest.
+
+    Publishing a GitHub release becomes enough to update every installed app:
+    the version comes from the tag, the installer from the .exe asset, and the
+    SHA-256 from the asset digest GitHub serves over HTTPS, so no manifest file
+    has to be edited by hand for each release.
+    """
+    tag = str(payload.get("tag_name") or "").strip().lstrip("vV")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?", tag):
+        raise RuntimeError("O release mais recente não tem uma versão válida na tag.")
+    assets = payload.get("assets")
+    assets = assets if isinstance(assets, list) else []
+    chosen: dict[str, Any] | None = None
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "").lower()
+        if name == "cliplink-setup.exe":
+            chosen = asset
+            break
+        if name.endswith(".exe") and chosen is None:
+            chosen = asset
+    if chosen is None:
+        raise RuntimeError("O release mais recente não traz um instalador .exe.")
+    installer_url = str(chosen.get("browser_download_url") or "")
+    parsed_installer = urllib.parse.urlparse(installer_url)
+    if parsed_installer.scheme != "https" or not parsed_installer.netloc:
+        raise RuntimeError("O instalador do release não tem uma URL HTTPS válida.")
+    digest = str(chosen.get("digest") or "").strip().lower()
+    if digest.startswith("sha256:"):
+        digest = digest[len("sha256:"):]
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise RuntimeError(
+            "O release mais recente não traz o checksum SHA-256 do instalador."
+        )
+    return {
+        "version": tag,
+        "installer_url": installer_url,
+        "sha256": digest,
+        "release_notes": str(payload.get("body") or "").strip()[:4000],
+    }
+
+
+def _is_github_release_api(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.netloc.lower() == "api.github.com" and parsed.path.endswith("/releases/latest")
+
+
 def _read_update_manifest() -> dict[str, Any]:
     manifest_url = _update_manifest_url()
     if not manifest_url:
@@ -1615,6 +1664,21 @@ def _read_update_manifest() -> dict[str, Any]:
     parsed = urllib.parse.urlparse(manifest_url)
     if parsed.scheme != "https" or not parsed.netloc:
         raise RuntimeError("O canal de atualizações precisa usar uma URL HTTPS válida.")
+    if _is_github_release_api(manifest_url):
+        request = urllib.request.Request(
+            manifest_url,
+            headers={
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        with _safe_urlopen(request, timeout=15) as response:
+            raw = response.read(1024 * 1024)
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise RuntimeError("A resposta do GitHub não pôde ser interpretada.")
+        return _github_release_to_manifest(payload)
     request = urllib.request.Request(manifest_url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
     with _safe_urlopen(request, timeout=15) as response:
         raw = response.read(512 * 1024)
