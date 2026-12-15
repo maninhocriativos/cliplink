@@ -2,6 +2,11 @@
 
 ## 0.4.18
 
+- Alcance ampliado para páginas sem extrator dedicado, com três padrões novos: blocos `VideoObject` em JSON-LD (`contentUrl`/`embedUrl`), chaves de player no JSON da própria página (`file`, `src`, `hls`, `videoUrl`...) e um nível de `<iframe>` de player.
+- As chaves de player resolvem endpoints de streaming sem extensão (`/api/stream?id=...`), que a varredura por `.mp4`/`.m3u8` não enxergava.
+- Páginas que só hospedam um iframe passam a funcionar: o embed é entregue aos extratores normais do `yt-dlp` e, se nenhum servir, ao leitor genérico. Iframes de anúncio e widget são ignorados e nada é aninhado além de um nível.
+- A mídia da própria página continua tendo prioridade sobre o embed.
+
 - A sessão do Chrome deixou de interromper o download: quando ela não pode ser lida, o ClipLink segue com o conteúdo público e avisa o motivo, em vez de abrir um erro e parar.
 - A sessão do Chrome agora é verificada antes da análise/download: o ClipLink identifica se o Chrome está aberto (banco de cookies bloqueado pelo Windows), se o perfil não existe ou se os cookies estão protegidos por App-Bound Encryption (Chrome 127+) e explica exatamente o que fazer, em vez do aviso genérico "Não foi possível ler a sessão do Chrome".
 - No Chrome 127 ou mais recente a leitura direta da sessão é impossível para qualquer aplicativo externo; a mensagem passa a orientar o caminho que funciona: exportar um `cookies.txt` e selecioná-lo no ClipLink.

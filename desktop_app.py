@@ -386,7 +386,88 @@ def _media_url_height(media_url: str) -> int | None:
     return max(values) if values else None
 
 
-def _generic_media_info(source_url: str) -> dict[str, Any]:
+_PLAYER_CONFIG_KEYS = (
+    "file", "src", "source", "hls", "hlsurl", "hls_url", "m3u8",
+    "videourl", "video_url", "contenturl", "stream", "streamurl", "playurl",
+)
+
+# Widgets that are never the media the person asked for.
+_NON_PLAYER_EMBED_HOSTS = (
+    "doubleclick.net", "googlesyndication.com", "google-analytics.com",
+    "googletagmanager.com", "facebook.com", "facebook.net", "disqus.com",
+    "recaptcha.net", "google.com/recaptcha", "exoclick.com", "juicyads.com",
+    "trafficjunky.net", "adsterra.com", "popads.net", "hotjar.com",
+)
+
+
+def _json_ld_media_urls(page: str) -> list[str]:
+    """Read schema.org VideoObject blocks, a standard the page publishes itself."""
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key in ("contentUrl", "contentURL", "embedUrl", "embedURL"):
+                value = node.get(key)
+                if isinstance(value, str) and value.strip():
+                    found.append(value.strip())
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for block in re.findall(
+        r"<script[^>]+type\s*=\s*[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
+        page,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        try:
+            walk(json.loads(html.unescape(block.strip())))
+        except (ValueError, TypeError):
+            continue
+    return found
+
+
+def _player_config_media_urls(page: str) -> list[str]:
+    """Read the URL out of the player keys a page embeds in its own JSON.
+
+    Many players point at an extensionless streaming endpoint, which the
+    media-extension scan cannot see. Only well-known player keys are read, so
+    unrelated links on the page are not mistaken for the media.
+    """
+    keys = "|".join(_PLAYER_CONFIG_KEYS)
+    pattern = rf"""[\"'](?:{keys})[\"']\s*:\s*[\"'](https?://[^\"'\s]+)[\"']"""
+    return [
+        html.unescape(match).replace("\\/", "/")
+        for match in re.findall(pattern, page, flags=re.IGNORECASE)
+    ]
+
+
+def _embedded_player_urls(page: str, source_url: str, limit: int = 4) -> list[str]:
+    """List the iframe players a page points at, skipping ad and widget frames."""
+    embeds: list[str] = []
+    for tag in re.findall(r"<iframe\b[^>]*>", page, flags=re.IGNORECASE):
+        attributes = {
+            key.casefold(): html.unescape(value).strip()
+            for key, value in re.findall(r"([:\w-]+)\s*=\s*[\"']([^\"']*)[\"']", tag)
+        }
+        raw = attributes.get("src") or attributes.get("data-src") or attributes.get("data-lazy-src")
+        if not raw:
+            continue
+        candidate = _public_media_url(raw, source_url)
+        if not candidate:
+            continue
+        lowered = candidate.casefold()
+        if any(host in lowered for host in _NON_PLAYER_EMBED_HOSTS):
+            continue
+        if candidate not in embeds and candidate != source_url:
+            embeds.append(candidate)
+        if len(embeds) >= limit:
+            break
+    return embeds
+
+
+def _generic_media_info(source_url: str, page: str | None = None) -> dict[str, Any]:
     """Extract a public media URL from common HTML player conventions.
 
     This is deliberately limited to URLs explicitly published by the page. It
@@ -395,8 +476,10 @@ def _generic_media_info(source_url: str) -> dict[str, Any]:
     """
     from yt_dlp.utils import DownloadError
 
-    page = _http_text(source_url)
+    if page is None:
+        page = _http_text(source_url)
     video_values: list[str] = []
+    video_values.extend(_json_ld_media_urls(page))
     for meta_name in (
         "og:video:secure_url",
         "og:video:url",
@@ -417,6 +500,7 @@ def _generic_media_info(source_url: str) -> dict[str, Any]:
                 video_values.append(attributes[key])
 
     normalized_page = html.unescape(page).replace("\\/", "/")
+    video_values.extend(_player_config_media_urls(page))
     video_values.extend(
         match.group(0)
         for match in re.finditer(
@@ -486,6 +570,33 @@ def _is_extractor_miss(exc: Exception) -> bool:
     return "unsupported url" in message or "no suitable extractor" in message or "no extractor" in message
 
 
+def _public_html_info(ydl: Any, source_url: str) -> dict[str, Any]:
+    """Read the page itself, then follow one level of embedded player.
+
+    Sites without a dedicated extractor often host nothing but an iframe
+    pointing at the real player. Following that single hop lets the regular
+    yt-dlp extractors handle the embed, and keeps the generic reader as the
+    last resort. Only public URLs are followed and nothing is nested further.
+    """
+    page = _http_text(source_url)
+    try:
+        return _generic_media_info(source_url, page)
+    except Exception as page_error:
+        for embed in _embedded_player_urls(page, source_url):
+            try:
+                info = ydl.extract_info(embed, download=False)
+                if isinstance(info, dict):
+                    return info
+            except Exception as exc:
+                if not _is_extractor_miss(exc):
+                    continue
+            try:
+                return _generic_media_info(embed)
+            except Exception:
+                continue
+        raise page_error
+
+
 def _extract_public_info(ydl: Any, source_url: str) -> dict[str, Any]:
     """Use yt-dlp first, then the narrow public-HTML fallback when needed."""
     custom_info = _custom_media_info(source_url)
@@ -496,7 +607,7 @@ def _extract_public_info(ydl: Any, source_url: str) -> dict[str, Any]:
     except Exception as exc:
         if not _is_extractor_miss(exc):
             raise
-        info = _generic_media_info(source_url)
+        info = _public_html_info(ydl, source_url)
     if not isinstance(info, dict):
         from yt_dlp.utils import DownloadError
         raise DownloadError("Não encontrei uma mídia neste link.")

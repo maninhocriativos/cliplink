@@ -23,6 +23,10 @@ from desktop_app import (
     _download_update_installer,
     _extract_public_info,
     _generic_media_info,
+    _embedded_player_urls,
+    _json_ld_media_urls,
+    _player_config_media_urls,
+    _public_html_info,
     _PublicRedirectHandler,
     _duration_label,
     _confine_output_path,
@@ -500,6 +504,108 @@ class DesktopLogicTests(unittest.TestCase):
             connection.close()
             self.assertTrue(_file_is_readable(database))
             self.assertEqual(_cookie_encryption_tags(database, "instagram.com"), {b"v20"})
+
+    def test_json_ld_video_object_is_read_from_the_page(self):
+        page = (
+            '<html><head><script type="application/ld+json">'
+            '{"@context":"https://schema.org","@type":"VideoObject","name":"Episodio 1",'
+            '"contentUrl":"https://cdn.exemplo.com/stream/ep1/master.m3u8"}</script>'
+            '<meta property="og:title" content="Episodio 1"></head><body></body></html>'
+        )
+        self.assertEqual(
+            _json_ld_media_urls(page),
+            ["https://cdn.exemplo.com/stream/ep1/master.m3u8"],
+        )
+        with patch("desktop_app._http_text", return_value=page):
+            info = _generic_media_info("https://site.exemplo.com/ep1")
+        self.assertEqual(info["title"], "Episodio 1")
+        self.assertEqual(
+            info["_cliplink_direct_url"], "https://cdn.exemplo.com/stream/ep1/master.m3u8"
+        )
+
+    def test_player_key_finds_a_stream_endpoint_without_a_media_extension(self):
+        page = (
+            '<html><head><title>Player</title></head><body><script>'
+            'var cfg = {"file":"https://cdn.exemplo.com/api/stream?id=88","label":"1080p"};'
+            '</script></body></html>'
+        )
+        self.assertEqual(
+            _player_config_media_urls(page),
+            ["https://cdn.exemplo.com/api/stream?id=88"],
+        )
+        with patch("desktop_app._http_text", return_value=page):
+            info = _generic_media_info("https://site.exemplo.com/v/88")
+        self.assertEqual(info["_cliplink_direct_url"], "https://cdn.exemplo.com/api/stream?id=88")
+
+    def test_unrelated_links_are_not_mistaken_for_the_media(self):
+        page = (
+            '<html><body><a href="https://exemplo.com/sobre">sobre</a>'
+            '<script>var t = {"tracker":"https://analytics.exemplo.com/t.js"};</script>'
+            '</body></html>'
+        )
+        self.assertEqual(_player_config_media_urls(page), [])
+
+    def test_ad_iframes_are_skipped_and_the_real_player_is_kept(self):
+        page = (
+            '<html><body>'
+            '<iframe src="https://ads.doubleclick.net/banner"></iframe>'
+            '<iframe src="https://googlesyndication.com/x"></iframe>'
+            '<iframe src="https://player.exemplo.com/embed/55"></iframe>'
+            '</body></html>'
+        )
+        self.assertEqual(
+            _embedded_player_urls(page, "https://site.exemplo.com/x"),
+            ["https://player.exemplo.com/embed/55"],
+        )
+
+    def test_embedded_player_is_handed_to_the_regular_extractors(self):
+        page = (
+            '<html><body><iframe src="https://player.exemplo.com/embed/55">'
+            '</iframe></body></html>'
+        )
+        expected = {"id": "55", "title": "Do embed", "extractor_key": "Player"}
+
+        class FakeYdl:
+            def __init__(self):
+                self.seen = []
+
+            def extract_info(self, url, download=False):
+                self.seen.append(url)
+                return expected
+
+        ydl = FakeYdl()
+        with patch("desktop_app._http_text", return_value=page):
+            info = _public_html_info(ydl, "https://site.exemplo.com/assistir/55")
+        # The page itself exposes no media, so the embed is what gets extracted.
+        self.assertEqual(ydl.seen, ["https://player.exemplo.com/embed/55"])
+        self.assertEqual(info, expected)
+
+    def test_page_media_wins_over_following_an_embed(self):
+        page = (
+            '<html><head><meta property="og:video" '
+            'content="https://cdn.exemplo.com/v/direto.mp4"></head>'
+            '<body><iframe src="https://player.exemplo.com/embed/55"></iframe></body></html>'
+        )
+
+        class FakeYdl:
+            def extract_info(self, url, download=False):
+                raise AssertionError("o embed não devia ser consultado")
+
+        with patch("desktop_app._http_text", return_value=page):
+            info = _public_html_info(FakeYdl(), "https://site.exemplo.com/x")
+        self.assertEqual(info["_cliplink_direct_url"], "https://cdn.exemplo.com/v/direto.mp4")
+
+    def test_a_page_with_no_media_and_no_embed_still_reports_the_page_error(self):
+        page = "<html><body><p>nada aqui</p></body></html>"
+
+        class FakeYdl:
+            def extract_info(self, url, download=False):
+                raise AssertionError("não há embed para consultar")
+
+        with patch("desktop_app._http_text", return_value=page):
+            with self.assertRaises(Exception) as context:
+                _public_html_info(FakeYdl(), "https://site.exemplo.com/x")
+        self.assertIn("mídia pública", str(context.exception))
 
     def test_private_search_requires_an_individual_video_url(self):
         hidden_domain = base64.b64decode("eGhhY2Nlc3MuY29t").decode("ascii")
