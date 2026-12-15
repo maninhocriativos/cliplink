@@ -162,6 +162,10 @@ foreach ($tool in @("ffmpeg.exe", "ffprobe.exe", "node.exe")) {
 if ($LASTEXITCODE -ne 0) { throw "O PyInstaller não conseguiu gerar o aplicativo." }
 
 $exePath = Join-Path $PSScriptRoot "dist/ClipLink.exe"
+if (Test-Path $exePath -PathType Leaf) {
+    $hash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToUpperInvariant()
+    Set-Content -Path (Join-Path $PSScriptRoot "dist/ClipLink.exe.sha256") -Value "$hash  ClipLink.exe" -Encoding ascii
+}
 Write-Host ""
 Write-Host "Build concluído: $exePath" -ForegroundColor Green
 if (-not (Test-Path (Join-Path $toolsDir "ffmpeg.exe"))) {

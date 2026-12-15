@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.4.18
+
+- A sessão do Chrome agora é verificada antes da análise/download: o ClipLink identifica se o Chrome está aberto (banco de cookies bloqueado pelo Windows), se o perfil não existe ou se os cookies estão protegidos por App-Bound Encryption (Chrome 127+) e explica exatamente o que fazer, em vez do aviso genérico "Não foi possível ler a sessão do Chrome".
+- No Chrome 127 ou mais recente a leitura direta da sessão é impossível para qualquer aplicativo externo; a mensagem passa a orientar o caminho que funciona: exportar um `cookies.txt` e selecioná-lo no ClipLink.
+- O `cookies.txt` escolhido fica salvo entre as sessões, o botão mostra o nome do arquivo e o seletor reabre na última pasta usada.
+- Mensagens de erro do `yt-dlp` sobre cookies (cópia bloqueada, banco ausente, falha de descriptografia) passaram a ter textos distintos e acionáveis.
+- Corrigidos dois textos da interface que apareciam com caracteres quebrados ("endereÃ§o nÃ£o pÃºblico", "nÃ£o existe mais").
+
+## 0.4.17
+
+- `Ctrl+V` agora funciona explicitamente no campo de link, com colagem sem duplicação.
+- Redirecionamentos HTTP são revalidados para impedir que um link público alcance endereços locais.
+- Atualizações exigem HTTPS e SHA-256 completo antes de executar o instalador; downloads temporários inválidos são removidos.
+- O build agora regenera `dist\ClipLink.exe.sha256` junto com o executável.
+- Adaptador dedicado para links do Kwai (`k.kwai.com/p/...`, `www.kwai.com/@usuario/video/...`): a legenda, o autor e o ID do vídeo são lidos do SSR da página, evitando o nome genérico "kwai-nuxt-pwa-pc" e impedindo que o fallback antigo capturasse MP4s de vídeos recomendados na mesma página.
+
+## 0.4.16
+
+- Inicialização mais rápida: Pillow agora é carregado somente quando a prévia é usada.
+- Downloads usam buffers e concorrência adaptativos conforme a memória física disponível.
+- Barra de progresso atualizada de forma limitada, com velocidade, tamanho e ETA sem sobrecarregar a interface.
+- Interface refinada com janela centralizada, atalho Ctrl+Enter, botão Limpar e indicadores de desempenho.
+- O lançador não reinstala dependências em toda abertura; ele só corrige o ambiente quando necessário.
+
+## 0.4.15
+
+- Ampliado o suporte para qualquer site público compatível com os extratores do `yt-dlp`.
+- Adicionado fallback genérico para players HTML que expõem `og:video`, `<video>`, `<source>`, MP4 ou HLS público.
+- URLs de imagem pública agora podem ser salvas quando são expostas pela própria página.
+- A seleção de qualidade também escolhe entre fontes públicas encontradas no player genérico.
+
+## 0.4.14
+
+- Removidos da interface os nomes dos sites atendidos pelos adaptadores privados.
+- Relatórios de laboratório agora ocultam a URL original e armazenam somente uma impressão digital técnica.
+- Domínios privados foram ofuscados no código-fonte para não aparecerem como texto simples.
+
+## 0.4.13
+
+- Adicionado suporte a novos sites públicos de vídeo usando o extrator oficial e players públicos.
+- Adicionada escolha da maior resolução exposta pelos players compatíveis.
+- Páginas de busca agora recebem uma orientação clara para colar o link individual do vídeo.
+
+## 0.4.12
+
+- Adicionado fallback por `cookies.txt` para contornar o bloqueio DPAPI/App-Bound das versões atuais do Chrome.
+- A mensagem de erro agora orienta a exportação da sessão quando a leitura automática não é possível.
+- O arquivo de cookies é usado apenas durante a análise/download e não é incluído nos relatórios.
+
+## 0.4.11
+
+- Adicionada opção explícita para usar a sessão local do Chrome ao analisar posts do Instagram.
+- A sessão fica desativada por padrão, é usada apenas durante a operação e nunca é gravada no relatório.
+- Falhas de leitura do banco de cookies agora orientam o usuário a fechar o Chrome e tentar novamente.
+
+## 0.4.10
+
+- Corrigida a altura fixa da área de prévia, que cortava as imagens carregadas antes do download.
+- A prévia agora preserva a proporção original e exibe imagens verticais completas.
+- Downloads de fotos do Instagram agora priorizam a URL original em alta resolução, em vez das miniaturas redimensionadas.
+
+## 0.4.9
+
+- Corrigido o suporte a posts de imagens públicos do Instagram.
+- Carrosséis do Instagram agora são analisados item a item, incluindo imagens e vídeos mistos.
+- Adicionada prévia antecipada após a análise do link, navegação entre itens e frame inicial para vídeos quando o FFmpeg está disponível; após o download, a prévia é atualizada para o arquivo local.
+- Adicionado suporte ao Pillow no runtime desktop para renderizar miniaturas locais.
+
 ## 0.4.8
 
 - O botão da área Aplicações / Atualizações agora consulta o canal e instala automaticamente a versão mais recente sobre a instalação atual.

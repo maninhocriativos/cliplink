@@ -2,18 +2,35 @@ import unittest
 import os
 import time
 import json
+import base64
+import urllib.request
 from unittest.mock import patch
 
 from desktop_app import (
     ClipLinkApp,
     _base_options,
+    _chrome_cookie_databases,
+    _chrome_session_problem,
+    _chrome_uses_app_bound_encryption,
+    _cookie_encryption_tags,
+    _ensure_chrome_session_ready,
+    _file_is_readable,
     _check_content_scope,
     _append_lab_evidence,
+    _best_thumbnail_url,
+    _custom_media_info,
+    _download_tuning,
+    _download_update_installer,
+    _extract_public_info,
+    _generic_media_info,
+    _PublicRedirectHandler,
     _duration_label,
     _confine_output_path,
     _format_selector,
+    _select_direct_media_url,
     _load_history,
     _safe_metadata,
+    _preview_urls,
     _save_history,
     _write_lab_report,
     _read_update_manifest,
@@ -24,6 +41,42 @@ from tempfile import TemporaryDirectory
 
 
 class DesktopLogicTests(unittest.TestCase):
+    def test_paste_clipboard_updates_url_only_when_url_entry_has_focus(self):
+        class FakeVar:
+            def __init__(self):
+                self.value = ""
+
+            def set(self, value):
+                self.value = value
+
+        class FakeEntry:
+            def focus_set(self):
+                pass
+
+            def icursor(self, _position):
+                pass
+
+        class FakeRoot:
+            def __init__(self, focused):
+                self.focused = focused
+
+            def focus_get(self):
+                return self.focused
+
+            def clipboard_get(self):
+                return "  https://example.com/video  "
+
+        app = object.__new__(ClipLinkApp)
+        app.url_entry = FakeEntry()
+        app.url = FakeVar()
+        app.root = FakeRoot(app.url_entry)
+        self.assertEqual(app._paste_clipboard(), "break")
+        self.assertEqual(app.url.value, "https://example.com/video")
+
+        app.root.focused = object()
+        self.assertIsNone(app._paste_clipboard())
+        self.assertEqual(app.url.value, "https://example.com/video")
+
     def test_format_selector_respects_selected_height(self):
         self.assertEqual(_format_selector("720p"), "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b")
         self.assertEqual(_format_selector("Melhor disponível"), "bv*+ba/b")
@@ -65,6 +118,108 @@ class DesktopLogicTests(unittest.TestCase):
         self.assertEqual(result["extension"], "jpg")
         self.assertIsNone(result["duration"])
 
+    def test_generic_public_player_fallback_extracts_sources_and_title(self):
+        page = """
+            <html><head>
+              <title>Player público</title>
+              <meta property="og:title" content="Vídeo autorizado">
+              <meta property="og:image" content="https://example.com/poster.jpg">
+            </head><body>
+              <video poster="https://example.com/poster.jpg">
+                <source src="https://example.com/video-720p.mp4" type="video/mp4">
+                <source src="https://example.com/video-1080p.mp4" type="video/mp4">
+              </video>
+            </body></html>
+        """
+        with patch("desktop_app._http_text", return_value=page):
+            info = _generic_media_info("https://example.com/watch/123")
+        self.assertTrue(info["_cliplink_generic_adapter"])
+        self.assertEqual(info["title"], "Vídeo autorizado")
+        self.assertEqual(info["_cliplink_direct_url"], "https://example.com/video-1080p.mp4")
+        self.assertEqual([item["height"] for item in info["formats"]], [720, 1080])
+        self.assertEqual(_select_direct_media_url(info, "720p"), "https://example.com/video-720p.mp4")
+
+    def test_generic_public_image_fallback_extracts_open_graph_image(self):
+        page = """
+            <meta property="og:type" content="article">
+            <meta property="og:title" content="Foto pública">
+            <meta property="og:image" content="https://example.com/photo.jpg">
+        """
+        with patch("desktop_app._http_text", return_value=page):
+            info = _generic_media_info("https://example.com/photo/123")
+        self.assertEqual(info["ext"], "jpg")
+        self.assertEqual(info["thumbnail"], "https://example.com/photo.jpg")
+        self.assertEqual(_safe_metadata(info, "https://example.com/photo/123")["media_kind"], "image")
+
+    def test_generic_fallback_does_not_turn_empty_pages_into_downloads(self):
+        from yt_dlp.utils import DownloadError
+        with patch("desktop_app._http_text", return_value="<html><title>Sem mídia</title></html>"), self.assertRaises(DownloadError):
+            _generic_media_info("https://example.com/empty")
+
+    def test_generic_fallback_is_used_after_extractor_miss(self):
+        class UnsupportedYDL:
+            def extract_info(self, *_args, **_kwargs):
+                raise Exception("Unsupported URL: https://example.com/watch/123")
+
+        page = '<meta property="og:video" content="https://example.com/video.mp4">'
+        with patch("desktop_app._http_text", return_value=page):
+            info = _extract_public_info(UnsupportedYDL(), "https://example.com/watch/123")
+        self.assertTrue(info["_cliplink_generic_adapter"])
+        self.assertEqual(info["_cliplink_direct_url"], "https://example.com/video.mp4")
+
+    def test_instagram_post_allows_carousel_but_generic_urls_remain_single_item(self):
+        self.assertFalse(_base_options("https://www.instagram.com/p/ABC123/")["noplaylist"])
+        self.assertTrue(_base_options("https://www.instagram.com/explore/")["noplaylist"])
+        self.assertTrue(_base_options()["ignore_no_formats_error"])
+
+    def test_instagram_image_carousel_metadata_counts_all_items(self):
+        result = _safe_metadata({
+            "_type": "playlist",
+            "extractor_key": "Instagram",
+            "title": "Post by example",
+            "entries": [
+                {"id": "one", "thumbnails": [{"url": "https://scontent.example.fbcdn.net/one.jpg", "width": 640, "height": 640}]},
+                {"id": "two", "thumbnails": [{"url": "https://scontent.example.fbcdn.net/two.jpg", "width": 1080, "height": 1080}]},
+            ],
+        }, "https://www.instagram.com/p/ABC123/")
+        self.assertEqual(result["media_kind"], "image")
+        self.assertTrue(result["is_collection"])
+        self.assertEqual(result["item_count"], 2)
+        self.assertEqual(result["image_count"], 2)
+
+    def test_best_thumbnail_prefers_largest_public_image(self):
+        self.assertEqual(
+            _best_thumbnail_url({
+                "thumbnails": [
+                    {"url": "https://example.test/small.jpg", "width": 150, "height": 150},
+                    {"url": "https://example.test/full.jpg", "width": 1080, "height": 1080},
+                ],
+            }),
+            "https://example.test/full.jpg",
+        )
+
+    def test_best_thumbnail_prefers_direct_original_over_resized_variants(self):
+        self.assertEqual(
+            _best_thumbnail_url({
+                "thumbnail": "https://cdn.example.test/original.jpg",
+                "thumbnails": [
+                    {"url": "https://cdn.example.test/image_s150x150.jpg", "width": 150, "height": 150},
+                    {"url": "https://cdn.example.test/image_s667x667.jpg", "width": 667, "height": 667},
+                ],
+            }),
+            "https://cdn.example.test/original.jpg",
+        )
+
+    def test_preview_urls_are_available_before_download(self):
+        urls = _preview_urls({
+            "_type": "playlist",
+            "entries": [
+                {"thumbnails": [{"url": "https://example.test/one.jpg", "width": 640, "height": 640}]},
+                {"thumbnails": [{"url": "https://example.test/two.jpg", "width": 640, "height": 640}]},
+            ],
+        })
+        self.assertEqual(urls, ["https://example.test/one.jpg", "https://example.test/two.jpg"])
+
     def test_story_url_is_identified_from_public_url(self):
         result = _safe_metadata({
             "title": "Story de teste",
@@ -85,6 +240,32 @@ class DesktopLogicTests(unittest.TestCase):
         self.assertEqual(options["retries"], 3)
         self.assertEqual(options["fragment_retries"], 3)
 
+    def test_download_tuning_uses_more_parallelism_on_large_memory_machines(self):
+        _download_tuning.cache_clear()
+        with patch("desktop_app._system_memory_bytes", return_value=16 * 1024 ** 3):
+            tuning = _download_tuning()
+        _download_tuning.cache_clear()
+        self.assertEqual(tuning["concurrent_fragment_downloads"], 6)
+        self.assertEqual(tuning["buffersize"], 4 * 1024 * 1024)
+
+    def test_chrome_session_is_opt_in_and_limited_to_instagram(self):
+        instagram_options = _base_options("https://www.instagram.com/p/example/", True)
+        self.assertEqual(instagram_options["cookiesfrombrowser"], ("chrome",))
+        public_options = _base_options("https://example.com/video", True)
+        self.assertNotIn("cookiesfrombrowser", public_options)
+
+    def test_chrome_cookie_file_is_opt_in_and_replaces_direct_session(self):
+        with TemporaryDirectory() as temp:
+            cookie_file = Path(temp) / "cookies.txt"
+            cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            options = _base_options(
+                "https://www.instagram.com/p/example/",
+                True,
+                str(cookie_file),
+            )
+            self.assertEqual(options["cookiefile"], str(cookie_file.resolve()))
+            self.assertNotIn("cookiesfrombrowser", options)
+
     def test_tiktok_uses_yt_dlp_mobile_fallback_without_credentials(self):
         options = _base_options()
         app_info = options["extractor_args"]["tiktok"]["app_info"]
@@ -103,13 +284,33 @@ class DesktopLogicTests(unittest.TestCase):
                 return json.dumps({
                     "version": "0.4.7",
                     "installer_url": "ClipLink-Setup.exe",
+                    "sha256": "a" * 64,
                 }).encode()
 
         with patch.dict(os.environ, {"CLIPLINK_UPDATE_URL": "https://updates.example/releases/update.json"}), \
-                patch("desktop_app.urllib.request.urlopen", return_value=Response()):
+                patch("desktop_app._safe_urlopen", return_value=Response()):
             manifest = _read_update_manifest()
         self.assertEqual(manifest["installer_url"], "https://updates.example/releases/ClipLink-Setup.exe")
         self.assertGreater(_version_tuple(manifest["version"]), _version_tuple("0.4.6"))
+
+    def test_update_manifest_requires_https_and_sha256(self):
+        with patch.dict(os.environ, {"CLIPLINK_UPDATE_URL": "http://updates.example/update.json"}):
+            with self.assertRaises(RuntimeError):
+                _read_update_manifest()
+
+        manifest = {
+            "version": "0.4.17",
+            "installer_url": "https://updates.example/ClipLink-Setup.exe",
+        }
+        with self.assertRaises(RuntimeError):
+            _download_update_installer(manifest)
+
+    def test_public_redirect_handler_rejects_local_targets(self):
+        request = urllib.request.Request("https://example.com/video")
+        with self.assertRaises(ValueError):
+            _PublicRedirectHandler().redirect_request(
+                request, None, 302, "Found", {}, "http://127.0.0.1/private"
+            )
 
     def test_lab_report_is_local_and_does_not_record_credentials(self):
         with TemporaryDirectory() as temp:
@@ -135,6 +336,7 @@ class DesktopLogicTests(unittest.TestCase):
                 self.assertIsNotNone(report_path)
                 payload = report_path.read_text(encoding="utf-8")
                 self.assertIn('"credentials_used": false', payload)
+                self.assertIn('"browser_session": null', payload)
                 self.assertIn('"format_id": "18"', payload)
 
     def test_lab_report_records_evidence_hash(self):
@@ -173,12 +375,179 @@ class DesktopLogicTests(unittest.TestCase):
         self.assertIn("Plataformas podem mudar", message)
         self.assertNotIn("Traceback", message)
 
+    def test_chrome_cookie_error_is_explained_without_raw_trace(self):
+        message = ClipLinkApp._friendly_error(
+            Exception("ERROR: Could not copy Chrome cookie database")
+        )
+        self.assertIn("Feche todas as janelas do Chrome", message)
+        self.assertIn("cookies.txt", message)
+        self.assertNotIn("Traceback", message)
+
+    def test_app_bound_cookie_decrypt_error_points_to_the_cookie_file(self):
+        message = ClipLinkApp._friendly_error(
+            Exception("ERROR: failed to decrypt cookie (v20) with DPAPI")
+        )
+        self.assertIn("cookies.txt", message)
+        self.assertNotIn("Traceback", message)
+
+    def test_missing_chrome_profile_is_reported_before_yt_dlp_runs(self):
+        with TemporaryDirectory() as temp:
+            empty = Path(temp) / "sem-chrome"
+            with patch.dict(os.environ, {"CLIPLINK_CHROME_USER_DATA": str(empty)}):
+                problem = _chrome_session_problem()
+        self.assertIsNotNone(problem)
+        self.assertIn("cookies.txt", problem)
+
+    def test_locked_cookie_database_asks_the_user_to_close_chrome(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "User Data"
+            (root / "Default" / "Network").mkdir(parents=True)
+            database = root / "Default" / "Network" / "Cookies"
+            database.write_bytes(b"SQLite format 3\x00")
+            with patch.dict(os.environ, {"CLIPLINK_CHROME_USER_DATA": str(root)}), \
+                    patch("desktop_app._file_is_readable", return_value=False):
+                problem = _chrome_session_problem()
+        self.assertIsNotNone(problem)
+        self.assertIn("Feche todas as janelas do Chrome", problem)
+
+    def test_app_bound_encryption_blocks_the_direct_chrome_session(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "User Data"
+            (root / "Default" / "Network").mkdir(parents=True)
+            (root / "Default" / "Network" / "Cookies").write_bytes(b"SQLite format 3\x00")
+            (root / "Local State").write_text(
+                json.dumps({"os_crypt": {"app_bound_encrypted_key": "QVBQQg=="}}),
+                encoding="utf-8",
+            )
+            self.assertTrue(_chrome_uses_app_bound_encryption(root))
+            with patch.dict(os.environ, {"CLIPLINK_CHROME_USER_DATA": str(root)}), \
+                    patch("desktop_app._cookie_encryption_tags", return_value={b"v20"}):
+                problem = _chrome_session_problem()
+                with self.assertRaises(ValueError) as context:
+                    _ensure_chrome_session_ready(
+                        "https://www.instagram.com/p/example/", True, ""
+                    )
+        self.assertIn("App-Bound Encryption", problem)
+        self.assertIn("cookies.txt", str(context.exception))
+
+    def test_readable_legacy_cookies_keep_the_direct_chrome_session(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "User Data"
+            (root / "Default" / "Network").mkdir(parents=True)
+            (root / "Default" / "Network" / "Cookies").write_bytes(b"SQLite format 3\x00")
+            (root / "Local State").write_text(
+                json.dumps({"os_crypt": {"encrypted_key": "RFBBUEk="}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(len(_chrome_cookie_databases(root)), 1)
+            self.assertFalse(_chrome_uses_app_bound_encryption(root))
+            with patch.dict(os.environ, {"CLIPLINK_CHROME_USER_DATA": str(root)}):
+                self.assertIsNone(_chrome_session_problem())
+                _ensure_chrome_session_ready(
+                    "https://www.instagram.com/p/example/", True, ""
+                )
+
+    def test_chrome_session_check_is_skipped_outside_instagram_and_with_a_cookie_file(self):
+        with patch("desktop_app._chrome_session_problem") as checker:
+            _ensure_chrome_session_ready("https://example.com/video", True, "")
+            _ensure_chrome_session_ready(
+                "https://www.instagram.com/p/example/", True, "C:/cookies.txt"
+            )
+            _ensure_chrome_session_ready("https://www.instagram.com/p/example/", False, "")
+        checker.assert_not_called()
+
+    def test_cookie_encryption_tags_read_a_locked_database_from_a_copy(self):
+        import sqlite3
+
+        with TemporaryDirectory() as temp:
+            database = Path(temp) / "Cookies"
+            connection = sqlite3.connect(str(database))
+            connection.execute("CREATE TABLE cookies (host_key TEXT, encrypted_value BLOB)")
+            connection.executemany(
+                "INSERT INTO cookies VALUES (?, ?)",
+                [
+                    (".instagram.com", b"v20abcdef"),
+                    (".example.com", b"v10abcdef"),
+                ],
+            )
+            connection.commit()
+            connection.close()
+            self.assertTrue(_file_is_readable(database))
+            self.assertEqual(_cookie_encryption_tags(database, "instagram.com"), {b"v20"})
+
+    def test_private_search_requires_an_individual_video_url(self):
+        hidden_domain = base64.b64decode("eGhhY2Nlc3MuY29t").decode("ascii")
+        with self.assertRaises(Exception) as context:
+            _custom_media_info(f"https://{hidden_domain}/search/video")
+        self.assertIn("link individual", str(context.exception))
+
+    def test_kwai_share_link_picks_requested_photo_even_when_not_first(self):
+        page = (
+            '<html><head>'
+            '<link rel="canonical" href="https://www.kwai.com/@realuser/video/5218133230729249646">'
+            '<meta property="og:url" content="https://www.kwai.com/@realuser/video/5218133230729249646">'
+            '</head><body><script>window.__NUXT__=(function(){'
+            # Primeiro bloco é um vídeo RECOMENDADO (deve ser ignorado).
+            'q[0]={photo_id_str:"1111",'
+            'main_mv_urls:[{cdn:a,url:"https:\\u002F\\u002Faws-br-cdn.kwai.net\\u002Fupic\\u002F2026\\u002F10\\u002F23\\u002F11\\u002Frec.mp4?tag=rec"}],'
+            'cover_thumbnail_urls:[{cdn:a,url:"https:\\u002F\\u002Faws-br-pic.kwai.net\\u002Fupic\\u002F2026\\u002F10\\u002F23\\u002F11\\u002Frec.webp"}]};'
+            # Segundo bloco é o vídeo PEDIDO pela URL.
+            'q[1]={photo_id_str:"5218133230729249646",'
+            'main_mv_urls:[{cdn:a,url:"https:\\u002F\\u002Faws-br-cdn.kwai.net\\u002Fupic\\u002F2025\\u002F08\\u002F02\\u002F23\\u002Fwanted.mp4?tag=1"},'
+            '{cdn:b,url:"https:\\u002F\\u002Fak-br-cdn.kwai.net\\u002Fupic\\u002F2025\\u002F08\\u002F02\\u002F23\\u002Fwanted.mp4?tag=2"}],'
+            'cover_thumbnail_urls:[{cdn:a,url:"https:\\u002F\\u002Faws-br-pic.kwai.net\\u002Fupic\\u002F2025\\u002F08\\u002F02\\u002F23\\u002Fwanted.webp"}]};'
+            '}());</script></body></html>'
+        )
+        with patch("desktop_app._http_text", return_value=page), \
+             patch("desktop_app.validate_url", side_effect=lambda value: value):
+            info = _custom_media_info("https://www.kwai.com/@realuser/video/5218133230729249646")
+        self.assertEqual(info["extractor_key"], "Kwai")
+        self.assertEqual(info["id"], "5218133230729249646")
+        self.assertEqual(info["uploader"], "realuser")
+        self.assertIn("realuser", info["title"])
+        self.assertEqual(len(info["formats"]), 2)
+        self.assertIn("wanted.mp4", info["_cliplink_direct_url"])
+        self.assertNotIn("rec.mp4", info["_cliplink_direct_url"])
+        self.assertIn("2025/08/02", info["thumbnail"])
+        self.assertTrue(info["_cliplink_generic_adapter"])
+
+    def test_kwai_short_link_resolves_photo_id_from_canonical_meta(self):
+        page = (
+            '<html><head>'
+            '<meta property="og:url" content="https://www.kwai.com/@user/video/7777">'
+            '</head><body><script>'
+            'q[0]={photo_id_str:"7777",'
+            'main_mv_urls:[{cdn:a,url:"https:\\u002F\\u002Faws-br-cdn.kwai.net\\u002Fupic\\u002Fv.mp4?tag=1"}]};'
+            '</script></body></html>'
+        )
+        with patch("desktop_app._http_text", return_value=page), \
+             patch("desktop_app.validate_url", side_effect=lambda value: value):
+            info = _custom_media_info("https://k.kwai.com/p/ABCDE")
+        self.assertEqual(info["id"], "7777")
+        self.assertIn("v.mp4", info["_cliplink_direct_url"])
+
+    def test_kwai_page_without_media_block_raises_a_clear_error(self):
+        from yt_dlp.utils import DownloadError
+        with patch("desktop_app._http_text", return_value="<html><title>Kwai</title></html>"), \
+             self.assertRaises(DownloadError) as context:
+            _custom_media_info("https://www.kwai.com/@user/video/0")
+        self.assertIn("Kwai", str(context.exception))
+
+    def test_unsupported_url_error_does_not_reveal_site_list(self):
+        message = ClipLinkApp._friendly_error(Exception("Unsupported URL"))
+        self.assertIn("link público", message)
+        self.assertNotIn("Site público:", message)
+
     def test_unavailable_instagram_resolution_has_actionable_message(self):
         message = ClipLinkApp._friendly_error(
             Exception("ERROR: [Instagram] Requested format is not available. Use --list-formats")
         )
         self.assertIn("Melhor disponível", message)
         self.assertNotIn("--list-formats", message)
+
+    def test_instagram_image_error_has_actionable_message(self):
+        message = ClipLinkApp._friendly_error(Exception("There is no video in this post"))
+        self.assertIn("Selecione Imagem", message)
 
     def test_partial_files_created_after_start_are_cleaned(self):
         with TemporaryDirectory() as temp:

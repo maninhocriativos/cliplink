@@ -54,21 +54,26 @@ if errorlevel 1 (
   exit /b 1
 )
 
-if exist "requirements-desktop.txt" (
-  ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --upgrade -r requirements-desktop.txt
-) else (
-  echo O arquivo requirements-desktop.txt nao esta nesta pasta.
-  echo Instalando o motor atualizado diretamente...
-  ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --upgrade "yt-dlp[default,curl-cffi]==2026.8.19"
-)
+rem Verifique primeiro; reinstalar dependencias a cada abertura deixava o inicio lento.
+rem O pip so roda quando o ambiente estiver incompleto ou com outra versao do motor.
+".venv\Scripts\python.exe" -c "from importlib.metadata import version; import sys; import yt_dlp; sys.exit(0 if version('yt-dlp') == '2026.8.19' and version('Pillow').split('.')[0] in ('10','11','12') else 1)" >nul 2>nul
 if errorlevel 1 (
-  ".venv\Scripts\python.exe" -c "import yt_dlp" >nul 2>nul
-  if errorlevel 1 (
-    echo Falha ao instalar o motor. Confira sua conexao e tente novamente.
-    if /i not "%CLIPLINK_HIDDEN_LAUNCH%"=="1" pause
-    exit /b 1
+  if exist "requirements-desktop.txt" (
+    ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --upgrade -r requirements-desktop.txt
+  ) else (
+    echo O arquivo requirements-desktop.txt nao esta nesta pasta.
+    echo Instalando o motor atualizado diretamente...
+    ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --upgrade "yt-dlp[default,curl-cffi]==2026.8.19"
   )
-  echo AVISO: nao foi possivel atualizar agora. Vou abrir com a versao ja instalada.
+  if errorlevel 1 (
+    ".venv\Scripts\python.exe" -c "import yt_dlp" >nul 2>nul
+    if errorlevel 1 (
+      echo Falha ao instalar o motor. Confira sua conexao e tente novamente.
+      if /i not "%CLIPLINK_HIDDEN_LAUNCH%"=="1" pause
+      exit /b 1
+    )
+    echo AVISO: nao foi possivel atualizar agora. Vou abrir com a versao ja instalada.
+  )
 )
 
 if not exist ".venv\Scripts\pythonw.exe" (
