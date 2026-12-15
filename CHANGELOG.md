@@ -2,6 +2,9 @@
 
 ## 0.4.18
 
+- O botão "Colar" agora cola e já analisa o link numa ação só, quando o conteúdo da área de transferência é um link válido; se não for, apenas cola.
+- O formato (MP4/MP3/Imagem) e a qualidade escolhidos passam a ser lembrados entre as sessões.
+
 - Alcance ampliado para páginas sem extrator dedicado, com três padrões novos: blocos `VideoObject` em JSON-LD (`contentUrl`/`embedUrl`), chaves de player no JSON da própria página (`file`, `src`, `hls`, `videoUrl`...) e um nível de `<iframe>` de player.
 - As chaves de player resolvem endpoints de streaming sem extensão (`/api/stream?id=...`), que a varredura por `.mp4`/`.m3u8` não enxergava.
 - Páginas que só hospedam um iframe passam a funcionar: o embed é entregue aos extratores normais do `yt-dlp` e, se nenhum servir, ao leitor genérico. Iframes de anúncio e widget são ignorados e nada é aninhado além de um nível.

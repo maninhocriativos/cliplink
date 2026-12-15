@@ -36,6 +36,9 @@ from desktop_app import (
     _load_history,
     _safe_metadata,
     _looks_like_image,
+    _saved_preset,
+    _VALID_FORMATS,
+    QUALITY_PRESETS,
     _preview_urls,
     _save_history,
     _write_lab_report,
@@ -82,6 +85,63 @@ class DesktopLogicTests(unittest.TestCase):
         app.root.focused = object()
         self.assertIsNone(app._paste_clipboard())
         self.assertEqual(app.url.value, "https://example.com/video")
+
+    def test_paste_button_pastes_and_analyses_a_valid_link(self):
+        class FakeVar:
+            def __init__(self): self.value = ""
+            def set(self, value): self.value = value
+            def get(self): return self.value
+
+        class FakeEntry:
+            def focus_set(self): pass
+            def icursor(self, _p): pass
+
+        class FakeRoot:
+            def clipboard_get(self): return "  https://example.com/video  "
+
+        app = object.__new__(ClipLinkApp)
+        app.url_entry = FakeEntry()
+        app.url = FakeVar()
+        app.root = FakeRoot()
+        app.working = False
+        app._inspected = False
+        app._inspect = lambda: setattr(app, "_inspected", True)
+        app._paste_and_inspect()
+        self.assertEqual(app.url.value, "https://example.com/video")
+        self.assertTrue(app._inspected)
+
+    def test_paste_button_pastes_but_does_not_analyse_non_url_text(self):
+        class FakeVar:
+            def __init__(self): self.value = ""
+            def set(self, value): self.value = value
+            def get(self): return self.value
+
+        class FakeEntry:
+            def focus_set(self): pass
+            def icursor(self, _p): pass
+
+        class FakeRoot:
+            def clipboard_get(self): return "apenas um texto qualquer"
+
+        app = object.__new__(ClipLinkApp)
+        app.url_entry = FakeEntry()
+        app.url = FakeVar()
+        app.root = FakeRoot()
+        app.working = False
+        app._inspected = False
+        app._inspect = lambda: setattr(app, "_inspected", True)
+        app._paste_and_inspect()
+        self.assertEqual(app.url.value, "apenas um texto qualquer")
+        self.assertFalse(app._inspected)
+
+    def test_saved_preset_ignores_stale_or_missing_values(self):
+        with patch("desktop_app._load_settings", return_value={"format": "MP3", "quality": "720p"}):
+            self.assertEqual(_saved_preset("format", _VALID_FORMATS, "MP4"), "MP3")
+            self.assertEqual(_saved_preset("quality", QUALITY_PRESETS, "Melhor disponível"), "720p")
+        with patch("desktop_app._load_settings", return_value={"format": "AVI"}):
+            self.assertEqual(_saved_preset("format", _VALID_FORMATS, "MP4"), "MP4")
+        with patch("desktop_app._load_settings", return_value={}):
+            self.assertEqual(_saved_preset("quality", QUALITY_PRESETS, "Melhor disponível"), "Melhor disponível")
 
     def test_format_selector_respects_selected_height(self):
         self.assertEqual(_format_selector("720p"), "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b")

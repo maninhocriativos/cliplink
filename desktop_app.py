@@ -168,6 +168,15 @@ def _saved_chrome_cookie_file() -> str:
         return ""
 
 
+_VALID_FORMATS = ("MP4", "MP3", "Imagem")
+
+
+def _saved_preset(key: str, allowed: tuple[str, ...], fallback: str) -> str:
+    """Read a remembered dropdown/button choice, ignoring stale values."""
+    value = _load_settings().get(key)
+    return value if isinstance(value, str) and value in allowed else fallback
+
+
 def _default_download_dir() -> Path:
     settings = _load_settings()
     saved = settings.get("download_dir")
@@ -1714,8 +1723,8 @@ class ClipLinkApp:
 
         self.download_dir = tk.StringVar(value=str(_default_download_dir()))
         self.url = tk.StringVar()
-        self.quality = tk.StringVar(value="Melhor disponível")
-        self.format = tk.StringVar(value="MP4")
+        self.quality = tk.StringVar(value=_saved_preset("quality", QUALITY_PRESETS, "Melhor disponível"))
+        self.format = tk.StringVar(value=_saved_preset("format", _VALID_FORMATS, "MP4"))
         self.status = tk.StringVar(value="Pronto para começar")
         self.download_detail = tk.StringVar(value="A pasta escolhida será usada para salvar o arquivo.")
         self.legal_confirmed = tk.BooleanVar(value=False)
@@ -1907,7 +1916,7 @@ class ClipLinkApp:
         self.url_entry.bind("<Return>", lambda _event: self._inspect())
         self.clear_button = self._text_button(url_row, "Limpar", self._clear_url, compact=True)
         self.clear_button.pack(side="right", padx=2, pady=5)
-        self.paste_button = self._text_button(url_row, "Colar", self._paste_clipboard, compact=True)
+        self.paste_button = self._text_button(url_row, "Colar", self._paste_and_inspect, compact=True)
         self.paste_button.pack(side="right", padx=5, pady=5)
 
         options = tk.Frame(body, bg=PANEL)
@@ -1934,6 +1943,11 @@ class ClipLinkApp:
                                           font=("Segoe UI", 9))
         self.quality_combo.grid(row=1, column=1, sticky="ew", padx=(8, 0))
         self.quality_combo.configure(values=QUALITY_PRESETS)
+        self.quality_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: _save_settings({**_load_settings(), "quality": self.quality.get()}),
+            add="+",
+        )
         tk.Label(
             body,
             text="Escolha a resolu\u00e7\u00e3o m\u00e1xima; o ClipLink usa a melhor op\u00e7\u00e3o dispon\u00edvel at\u00e9 esse limite.",
@@ -2425,6 +2439,7 @@ class ClipLinkApp:
 
     def _select_format(self, value: str) -> None:
         self.format.set(value)
+        _save_settings({**_load_settings(), "format": value})
         self._update_format_buttons()
         self.quality_combo.configure(state="disabled" if value in {"MP3", "Imagem"} else "readonly")
         if value == "MP3" and not self._ffmpeg_available():
@@ -2476,17 +2491,38 @@ class ClipLinkApp:
                                            fg=BG if can_download else MUTED,
                                            activebackground=ACCENT_HOVER if can_download else PANEL_SOFT)
 
+    def _clipboard_text(self) -> str:
+        try:
+            return self.root.clipboard_get().strip()
+        except tk.TclError:
+            return ""
+
     def _paste_clipboard(self, _event: tk.Event | None = None) -> str | None:
+        # Ctrl+V only acts when the link field is focused, so it never hijacks
+        # paste in another field.
         if self.root.focus_get() is not self.url_entry:
             return None
-        try:
-            text = self.root.clipboard_get()
-        except tk.TclError:
-            return "break"
-        self.url.set(text.strip())
+        text = self._clipboard_text()
+        if text:
+            self.url.set(text)
         self.url_entry.focus_set()
         self.url_entry.icursor("end")
         return "break"
+
+    def _paste_and_inspect(self) -> None:
+        """The 'Colar' button: fill the field and analyse a valid link at once."""
+        text = self._clipboard_text()
+        if text:
+            self.url.set(text)
+        self.url_entry.focus_set()
+        self.url_entry.icursor("end")
+        if self.working or not text:
+            return
+        try:
+            validate_url(text)
+        except ValueError:
+            return
+        self._inspect()
 
     def _clear_url(self) -> None:
         self.url.set("")
