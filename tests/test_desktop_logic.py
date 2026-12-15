@@ -13,7 +13,7 @@ from desktop_app import (
     _chrome_session_problem,
     _chrome_uses_app_bound_encryption,
     _cookie_encryption_tags,
-    _ensure_chrome_session_ready,
+    _resolve_chrome_session,
     _file_is_readable,
     _check_content_scope,
     _append_lab_evidence,
@@ -423,12 +423,14 @@ class DesktopLogicTests(unittest.TestCase):
             with patch.dict(os.environ, {"CLIPLINK_CHROME_USER_DATA": str(root)}), \
                     patch("desktop_app._cookie_encryption_tags", return_value={b"v20"}):
                 problem = _chrome_session_problem()
-                with self.assertRaises(ValueError) as context:
-                    _ensure_chrome_session_ready(
-                        "https://www.instagram.com/p/example/", True, ""
-                    )
+                use_session, cookie_file, warning = _resolve_chrome_session(
+                    "https://www.instagram.com/p/example/", True, ""
+                )
         self.assertIn("App-Bound Encryption", problem)
-        self.assertIn("cookies.txt", str(context.exception))
+        # The session only improves resolution, so the run continues without it.
+        self.assertFalse(use_session)
+        self.assertEqual(cookie_file, "")
+        self.assertIn("seguiu sem a sessão", warning)
 
     def test_readable_legacy_cookies_keep_the_direct_chrome_session(self):
         with TemporaryDirectory() as temp:
@@ -443,18 +445,42 @@ class DesktopLogicTests(unittest.TestCase):
             self.assertFalse(_chrome_uses_app_bound_encryption(root))
             with patch.dict(os.environ, {"CLIPLINK_CHROME_USER_DATA": str(root)}):
                 self.assertIsNone(_chrome_session_problem())
-                _ensure_chrome_session_ready(
-                    "https://www.instagram.com/p/example/", True, ""
+                self.assertEqual(
+                    _resolve_chrome_session("https://www.instagram.com/p/example/", True, ""),
+                    (True, "", ""),
                 )
 
-    def test_chrome_session_check_is_skipped_outside_instagram_and_with_a_cookie_file(self):
+    def test_chrome_session_check_is_skipped_outside_instagram_and_when_opted_out(self):
         with patch("desktop_app._chrome_session_problem") as checker:
-            _ensure_chrome_session_ready("https://example.com/video", True, "")
-            _ensure_chrome_session_ready(
-                "https://www.instagram.com/p/example/", True, "C:/cookies.txt"
+            self.assertEqual(
+                _resolve_chrome_session("https://example.com/video", True, ""), (False, "", "")
             )
-            _ensure_chrome_session_ready("https://www.instagram.com/p/example/", False, "")
+            self.assertEqual(
+                _resolve_chrome_session("https://www.instagram.com/p/example/", False, ""),
+                (False, "", ""),
+            )
         checker.assert_not_called()
+
+    def test_selected_cookie_file_wins_over_the_live_chrome_session(self):
+        with TemporaryDirectory() as temp:
+            cookie_file = Path(temp) / "cookies.txt"
+            cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            with patch("desktop_app._chrome_session_problem") as checker:
+                use_session, chosen, warning = _resolve_chrome_session(
+                    "https://www.instagram.com/p/example/", True, str(cookie_file)
+                )
+            checker.assert_not_called()
+        self.assertTrue(use_session)
+        self.assertEqual(chosen, str(cookie_file))
+        self.assertEqual(warning, "")
+
+    def test_a_vanished_cookie_file_warns_without_stopping_the_download(self):
+        use_session, chosen, warning = _resolve_chrome_session(
+            "https://www.instagram.com/p/example/", True, "C:/nao-existe/cookies.txt"
+        )
+        self.assertFalse(use_session)
+        self.assertEqual(chosen, "")
+        self.assertIn("Exporte os cookies", warning)
 
     def test_cookie_encryption_tags_read_a_locked_database_from_a_copy(self):
         import sqlite3

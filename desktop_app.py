@@ -988,19 +988,35 @@ def _chrome_session_problem() -> str | None:
     return None
 
 
-def _ensure_chrome_session_ready(
+def _resolve_chrome_session(
     source_url: str = "",
     use_chrome_session: bool = False,
     chrome_cookie_file: str = "",
-) -> None:
-    """Stop before yt-dlp runs when the Chrome session is known to be unreadable."""
-    if not use_chrome_session or chrome_cookie_file.strip():
-        return
-    if not _is_instagram_url(source_url):
-        return
+) -> tuple[bool, str, str]:
+    """Decide what this run can really use.
+
+    The Chrome session only improves the available resolution, so an
+    unreadable session must never stop a public download. Returns the
+    session flag, the cookie file to use and a warning to show the user.
+    """
+    if not use_chrome_session or not _is_instagram_url(source_url):
+        return False, "", ""
+    chosen = chrome_cookie_file.strip()
+    if chosen:
+        try:
+            usable = Path(chosen).expanduser().is_file()
+        except OSError:
+            usable = False
+        if usable:
+            return True, chosen, ""
+        return False, "", (
+            "O cookies.txt selecionado não está mais acessível, então a análise seguiu sem a sessão do Chrome. "
+            "Exporte os cookies do Instagram novamente e selecione o novo arquivo."
+        )
     problem = _chrome_session_problem()
     if problem:
-        raise ClipLinkMessage(problem)
+        return False, "", f"{problem} O ClipLink seguiu sem a sessão, usando apenas o conteúdo público."
+    return True, "", ""
 
 
 def _base_options(
@@ -1508,6 +1524,7 @@ class ClipLinkApp:
         self.use_chrome_session = tk.BooleanVar(value=bool(saved_cookie_file))
         self.chrome_cookie_file = tk.StringVar(value=saved_cookie_file)
         self.lab_report = tk.StringVar(value="")
+        self.session_warning = ""
         self.lab_report_path: Path | None = None
         self.current_metadata: dict[str, Any] | None = None
         self.history_path = _history_file()
@@ -2446,17 +2463,19 @@ class ClipLinkApp:
         use_chrome_session: bool = False,
         chrome_cookie_file: str = "",
     ) -> None:
+        session_warning = ""
         try:
             import yt_dlp
             from yt_dlp.utils import DownloadError
 
-            _ensure_chrome_session_ready(safe_url, use_chrome_session, chrome_cookie_file)
+            use_chrome_session, chrome_cookie_file, session_warning = _resolve_chrome_session(
+                safe_url, use_chrome_session, chrome_cookie_file
+            )
             session_source = None
-            if _is_instagram_url(safe_url):
-                if chrome_cookie_file:
-                    session_source = "Chrome (cookies.txt)"
-                elif use_chrome_session:
-                    session_source = "Chrome"
+            if chrome_cookie_file:
+                session_source = "Chrome (cookies.txt)"
+            elif use_chrome_session:
+                session_source = "Chrome"
             with yt_dlp.YoutubeDL(_base_options(safe_url, use_chrome_session, chrome_cookie_file)) as ydl:
                 info = _extract_public_info(ydl, safe_url)
             if not isinstance(info, dict):
@@ -2468,16 +2487,27 @@ class ClipLinkApp:
                 _write_lab_report(safe_url, info, metadata, session_source)
                 if lab_mode else None
             )
-            self.root.after(0, lambda report=report_path: self._inspect_success(metadata, report))
+            self.root.after(
+                0,
+                lambda report=report_path, note=session_warning: self._inspect_success(metadata, report, note),
+            )
         except ImportError:
             self.root.after(0, lambda: self._work_error("O motor de download não foi carregado. Reinstale o ClipLink."))
         except Exception as exc:
             message = self._friendly_error(exc)
+            if session_warning:
+                message = f"{session_warning}\n\n{message}"
             self.root.after(0, lambda msg=message: self._work_error(msg))
 
-    def _inspect_success(self, metadata: dict[str, Any], report_path: Path | None = None) -> None:
+    def _inspect_success(
+        self,
+        metadata: dict[str, Any],
+        report_path: Path | None = None,
+        session_warning: str = "",
+    ) -> None:
         self.working = False
         self.current_metadata = metadata
+        self.session_warning = session_warning
         self.lab_report_path = report_path
         if report_path:
             self.lab_report.set(f"Relatório do laboratório salvo em: {report_path}")
@@ -2525,9 +2555,14 @@ class ClipLinkApp:
                     if isinstance(item, tk.Label):
                         item.configure(text="LINK PÚBLICO IDENTIFICADO", fg=ACCENT)
         self.status.set("Link pronto para download")
+        self.download_detail.set(
+            session_warning or "A pasta escolhida será usada para salvar o arquivo."
+        )
         self.progress.configure(value=0)
         self.progress_percent.configure(text="")
         self._sync_buttons()
+        if session_warning:
+            messagebox.showwarning("Sessão do Chrome não usada", session_warning, parent=self.root)
 
     def _download(self) -> None:
         if self.working or not self.current_metadata:
@@ -2572,13 +2607,16 @@ class ClipLinkApp:
         chrome_cookie_file: str = "",
     ) -> None:
         started_at = time.time()
+        session_warning = ""
         try:
             import yt_dlp
             from yt_dlp.utils import DownloadError
 
             # Resolve again at the point of download to avoid relying on the earlier inspection.
             safe_url = validate_url(safe_url)
-            _ensure_chrome_session_ready(safe_url, use_chrome_session, chrome_cookie_file)
+            use_chrome_session, chrome_cookie_file, session_warning = _resolve_chrome_session(
+                safe_url, use_chrome_session, chrome_cookie_file
+            )
             options = _base_options(safe_url, use_chrome_session, chrome_cookie_file)
             options.update({
                 "format": "bestaudio/best" if media_format == "MP3" else _format_selector(quality, media_format),
@@ -2699,6 +2737,8 @@ class ClipLinkApp:
                 self.root.after(0, lambda: self._work_error("Download cancelado."))
             else:
                 message = self._friendly_error(exc)
+                if session_warning:
+                    message = f"{session_warning}\n\n{message}"
                 self.root.after(0, lambda msg=message: self._work_error(msg))
 
     @staticmethod

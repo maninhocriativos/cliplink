@@ -2,6 +2,7 @@
 
 ## 0.4.18
 
+- A sessão do Chrome deixou de interromper o download: quando ela não pode ser lida, o ClipLink segue com o conteúdo público e avisa o motivo, em vez de abrir um erro e parar.
 - A sessão do Chrome agora é verificada antes da análise/download: o ClipLink identifica se o Chrome está aberto (banco de cookies bloqueado pelo Windows), se o perfil não existe ou se os cookies estão protegidos por App-Bound Encryption (Chrome 127+) e explica exatamente o que fazer, em vez do aviso genérico "Não foi possível ler a sessão do Chrome".
 - No Chrome 127 ou mais recente a leitura direta da sessão é impossível para qualquer aplicativo externo; a mensagem passa a orientar o caminho que funciona: exportar um `cookies.txt` e selecioná-lo no ClipLink.
 - O `cookies.txt` escolhido fica salvo entre as sessões, o botão mostra o nome do arquivo e o seletor reabre na última pasta usada.
