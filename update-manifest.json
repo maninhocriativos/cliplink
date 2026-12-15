@@ -1,6 +1,6 @@
 {
-  "version": "0.4.8",
-  "installer_url": "https://github.com/maninhocriativos/cliplink/releases/download/v0.4.8/ClipLink-Setup.exe",
-  "sha256": "C5426A9E4B824201160A9C47DC11AA20746E97D058078E776B828ED0764B204E",
-  "release_notes": "Canal inicial de atualizações do ClipLink Desktop."
+  "version": "0.4.18",
+  "installer_url": "https://github.com/maninhocriativos/cliplink/releases/download/v0.4.18/ClipLink-Setup.exe",
+  "sha256": "ed7f6493731e295be1266e9ce352dafd903e3c5e78386902a0257349129c812a",
+  "release_notes": "Correções na sessão do Chrome, mais sites e imagens, fila de links, seleção de carrossel e atualização via GitHub."
 }
