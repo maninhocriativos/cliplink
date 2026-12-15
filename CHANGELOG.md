@@ -6,6 +6,7 @@
 - As chaves de player resolvem endpoints de streaming sem extensão (`/api/stream?id=...`), que a varredura por `.mp4`/`.m3u8` não enxergava.
 - Páginas que só hospedam um iframe passam a funcionar: o embed é entregue aos extratores normais do `yt-dlp` e, se nenhum servir, ao leitor genérico. Iframes de anúncio e widget são ignorados e nada é aninhado além de um nível.
 - A mídia da própria página continua tendo prioridade sobre o embed.
+- Detecção de imagem ampliada no leitor genérico: além de `og:image`, agora lê `twitter:image`, `link rel="image_src"`, imagens em JSON-LD (`ImageObject`) e a maior opção de um `srcset`. Páginas de foto que usavam outra tag passam a funcionar, e uma tag de imagem que aponta para um vídeo não é mais tratada como imagem.
 
 - A sessão do Chrome deixou de interromper o download: quando ela não pode ser lida, o ClipLink segue com o conteúdo público e avisa o motivo, em vez de abrir um erro e parar.
 - A sessão do Chrome agora é verificada antes da análise/download: o ClipLink identifica se o Chrome está aberto (banco de cookies bloqueado pelo Windows), se o perfil não existe ou se os cookies estão protegidos por App-Bound Encryption (Chrome 127+) e explica exatamente o que fazer, em vez do aviso genérico "Não foi possível ler a sessão do Chrome".

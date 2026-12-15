@@ -516,7 +516,8 @@ def _generic_media_info(source_url: str, page: str | None = None) -> dict[str, A
         if media_url and media_url not in media_urls:
             media_urls.append(media_url)
 
-    image_url = _public_media_url(_html_meta(page, "og:image") or "", source_url)
+    image_candidates = _public_image_candidates(page, source_url)
+    image_url = image_candidates[0] if image_candidates else None
     if not media_urls and image_url:
         image_extension = _image_extension(image_url)
         info: dict[str, Any] = {
@@ -550,7 +551,7 @@ def _generic_media_info(source_url: str, page: str | None = None) -> dict[str, A
         formats,
         key=lambda item: (item.get("height") or 0, -formats.index(item)),
     )
-    poster = _public_media_url(_html_meta(page, "og:image") or "", source_url)
+    poster = image_candidates[0] if image_candidates else None
     title = _html_meta(page, "og:title") or _html_meta(page, "twitter:title") or _html_title(page) or "Vídeo público"
     return {
         "id": urllib.parse.urlparse(source_url).path.rstrip("/").split("/")[-1] or "video",
@@ -908,6 +909,94 @@ def _preview_urls(info: dict[str, Any]) -> list[str]:
         if url and url not in urls:
             urls.append(url)
     return urls
+
+
+def _json_ld_image_urls(page: str) -> list[str]:
+    """Read schema.org ImageObject / image fields the page publishes itself."""
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key in ("contentUrl", "contentURL", "url", "image", "thumbnailUrl"):
+                value = node.get(key)
+                if isinstance(value, str) and value.strip():
+                    found.append(value.strip())
+                elif isinstance(value, (dict, list)):
+                    walk(value)
+            for value in node.values():
+                if isinstance(value, (dict, list)):
+                    walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for block in re.findall(
+        r"<script[^>]+type\s*=\s*[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
+        page,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        try:
+            walk(json.loads(html.unescape(block.strip())))
+        except (ValueError, TypeError):
+            continue
+    return found
+
+
+def _public_image_candidates(page: str, source_url: str) -> list[str]:
+    """List public image URLs the page declares, in order of preference.
+
+    Only images the page publishes about itself are read: social-card meta
+    tags, the canonical image link, schema.org image fields, and finally the
+    largest option offered by a lead ``<img>`` ``srcset``. Decorative sprites
+    and tracking pixels are not pulled from arbitrary ``<img src>`` tags.
+    """
+    raw: list[str] = []
+    for meta_name in (
+        "og:image:secure_url", "og:image:url", "og:image",
+        "twitter:image", "twitter:image:src",
+    ):
+        value = _html_meta(page, meta_name)
+        if value:
+            raw.append(value)
+
+    link_match = re.search(
+        r"<link\b[^>]*\brel\s*=\s*[\"'](?:image_src|apple-touch-icon)[\"'][^>]*>",
+        page,
+        flags=re.IGNORECASE,
+    )
+    if link_match:
+        href = re.search(r"\bhref\s*=\s*[\"']([^\"']+)[\"']", link_match.group(0), flags=re.IGNORECASE)
+        if href:
+            raw.append(href.group(1))
+
+    raw.extend(_json_ld_image_urls(page))
+
+    first_srcset = re.search(r"<img\b[^>]*\bsrcset\s*=\s*[\"']([^\"']+)[\"']", page, flags=re.IGNORECASE)
+    if first_srcset:
+        widest, widest_w = None, -1
+        for part in first_srcset.group(1).split(","):
+            bits = part.strip().split()
+            if not bits:
+                continue
+            width = 0
+            if len(bits) > 1 and bits[1].endswith("w") and bits[1][:-1].isdigit():
+                width = int(bits[1][:-1])
+            if width >= widest_w:
+                widest, widest_w = bits[0], width
+        if widest:
+            raw.append(widest)
+
+    video_suffixes = {".m3u8", ".mp4", ".m4v", ".webm", ".mov", ".ts"}
+    candidates: list[str] = []
+    for value in raw:
+        image_url = _public_media_url(value, source_url)
+        if not image_url or image_url in candidates:
+            continue
+        suffix = Path(urllib.parse.urlparse(image_url).path).suffix.lower()
+        if suffix in video_suffixes:
+            continue
+        candidates.append(image_url)
+    return candidates
 
 
 def _looks_like_image(info: dict[str, Any], source_url: str = "") -> bool:

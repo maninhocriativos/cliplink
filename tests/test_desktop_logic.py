@@ -25,6 +25,7 @@ from desktop_app import (
     _generic_media_info,
     _embedded_player_urls,
     _json_ld_media_urls,
+    _public_image_candidates,
     _player_config_media_urls,
     _public_html_info,
     _PublicRedirectHandler,
@@ -34,6 +35,7 @@ from desktop_app import (
     _select_direct_media_url,
     _load_history,
     _safe_metadata,
+    _looks_like_image,
     _preview_urls,
     _save_history,
     _write_lab_report,
@@ -606,6 +608,54 @@ class DesktopLogicTests(unittest.TestCase):
             with self.assertRaises(Exception) as context:
                 _public_html_info(FakeYdl(), "https://site.exemplo.com/x")
         self.assertIn("mídia pública", str(context.exception))
+
+    def test_image_is_found_through_several_public_sources(self):
+        twitter = (
+            '<html><head><meta name="twitter:image" '
+            'content="https://cdn.exemplo.com/foto.jpg"><title>Foto</title></head></html>'
+        )
+        with patch("desktop_app._http_text", return_value=twitter):
+            info = _generic_media_info("https://site.exemplo.com/p/1")
+        self.assertEqual(info["_cliplink_direct_url"], "https://cdn.exemplo.com/foto.jpg")
+        self.assertTrue(_looks_like_image(info, "https://site.exemplo.com/p/1"))
+
+        ld = (
+            '<html><head><script type="application/ld+json">'
+            '{"@type":"ImageObject","contentUrl":"https://cdn.exemplo.com/a/b.jpg"}'
+            '</script></head></html>'
+        )
+        with patch("desktop_app._http_text", return_value=ld):
+            info = _generic_media_info("https://site.exemplo.com/y")
+        self.assertEqual(info["_cliplink_direct_url"], "https://cdn.exemplo.com/a/b.jpg")
+
+    def test_srcset_picks_the_widest_image(self):
+        page = (
+            '<html><body><img srcset="a-320.jpg 320w, a-1280.jpg 1280w, '
+            'a-640.jpg 640w"></body></html>'
+        )
+        self.assertEqual(
+            _public_image_candidates(page, "https://site.exemplo.com/z"),
+            ["https://site.exemplo.com/a-1280.jpg"],
+        )
+
+    def test_video_keeps_priority_and_the_image_becomes_the_poster(self):
+        page = (
+            '<html><head><meta property="og:video" '
+            'content="https://cdn.exemplo.com/v.mp4">'
+            '<meta property="og:image" content="https://cdn.exemplo.com/thumb.jpg">'
+            '</head></html>'
+        )
+        with patch("desktop_app._http_text", return_value=page):
+            info = _generic_media_info("https://site.exemplo.com/v/1")
+        self.assertEqual(info["_cliplink_direct_url"], "https://cdn.exemplo.com/v.mp4")
+        self.assertEqual(info["thumbnail"], "https://cdn.exemplo.com/thumb.jpg")
+
+    def test_an_image_tag_pointing_at_a_video_is_not_treated_as_an_image(self):
+        page = (
+            '<html><head><meta property="og:image" '
+            'content="https://cdn.exemplo.com/clip.mp4"></head></html>'
+        )
+        self.assertEqual(_public_image_candidates(page, "https://site.exemplo.com/w"), [])
 
     def test_private_search_requires_an_individual_video_url(self):
         hidden_domain = base64.b64decode("eGhhY2Nlc3MuY29t").decode("ascii")
