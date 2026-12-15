@@ -244,6 +244,17 @@ def _quiet_logger() -> Any:
     return QuietLogger()
 
 
+def _split_links(text: str) -> list[str]:
+    """Pull the http(s) links out of pasted text, de-duplicated, order kept."""
+    found: list[str] = []
+    for token in re.split(r"\s+", (text or "").strip()):
+        token = token.strip().strip(",;")
+        if token[:7].lower() == "http://" or token[:8].lower() == "https://":
+            if token not in found:
+                found.append(token)
+    return found
+
+
 def _is_instagram_url(source_url: str) -> bool:
     host = (urllib.parse.urlparse(source_url).hostname or "").lower().rstrip(".")
     return host == "instagram.com" or host.endswith(".instagram.com")
@@ -1908,7 +1919,7 @@ class ClipLinkApp:
             fg=ACCENT,
             font=("Segoe UI", 8, "bold"),
         ).pack(anchor="w", pady=(0, 7))
-        self._section_title(body, "Novo download", "Cole um link público de vídeo ou imagem.")
+        self._section_title(body, "Novo download", "Cole um link público — ou vários, separados por espaço, para baixar em fila.")
 
         tk.Label(body, text="LINK PÚBLICO", bg=PANEL, fg=MUTED,
                  font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(20, 7))
@@ -2508,8 +2519,11 @@ class ClipLinkApp:
             self.quality_combo.configure(state="disabled" if self.format.get() in {"MP3", "Imagem"} else "readonly")
             self.chrome_session_button.configure(state="normal")
             self.chrome_cookie_button.configure(state="normal")
-            can_download = bool(self.current_metadata and self.legal_confirmed.get())
+            batch_count = len(_split_links(self.url.get()))
+            has_batch = batch_count >= 2
+            can_download = bool(self.legal_confirmed.get() and (self.current_metadata or has_batch))
             self.download_button.configure(state="normal" if can_download else "disabled",
+                                           text=f"Baixar lista ({batch_count})" if has_batch else "Baixar arquivo",
                                            bg=ACCENT if can_download else PANEL_SOFT,
                                            fg=BG if can_download else MUTED,
                                            activebackground=ACCENT_HOVER if can_download else PANEL_SOFT)
@@ -2698,6 +2712,14 @@ class ClipLinkApp:
         if not raw_url:
             messagebox.showinfo("Cole um link", "Adicione um link público para começar.", parent=self.root)
             return
+        if len(_split_links(raw_url)) >= 2:
+            messagebox.showinfo(
+                "Vários links detectados",
+                "Você colou vários links. Clique em \u201cBaixar arquivo\u201d para baixá-los em fila "
+                "com o formato e a qualidade escolhidos.",
+                parent=self.root,
+            )
+            return
         try:
             safe_url = validate_url(raw_url)
         except ValueError as exc:
@@ -2824,9 +2846,15 @@ class ClipLinkApp:
             messagebox.showwarning("Sessão do Chrome não usada", session_warning, parent=self.root)
 
     def _download(self) -> None:
-        if self.working or not self.current_metadata:
+        if self.working:
             return
         if not self.legal_confirmed.get():
+            return
+        links = _split_links(self.url.get())
+        if len(links) >= 2:
+            self._download_many(links)
+            return
+        if not self.current_metadata:
             return
         if self.format.get() == "MP3" and not self._ffmpeg_available():
             messagebox.showwarning("FFmpeg necessário", "Instale o FFmpeg ou adicione ffmpeg.exe à pasta tools antes de extrair MP3.", parent=self.root)
@@ -2857,6 +2885,276 @@ class ClipLinkApp:
             daemon=True,
         ).start()
 
+    def _download_many(self, links: list[str]) -> None:
+        """Validate a pasted list of links and download them one after another."""
+        if self.format.get() == "MP3" and not self._ffmpeg_available():
+            messagebox.showwarning(
+                "FFmpeg necessário",
+                "Instale o FFmpeg ou adicione ffmpeg.exe à pasta tools antes de extrair MP3.",
+                parent=self.root,
+            )
+            return
+        valid: list[str] = []
+        invalid = 0
+        for link in links:
+            try:
+                valid.append(validate_url(link))
+            except ValueError:
+                invalid += 1
+        if not valid:
+            messagebox.showerror(
+                "Nenhum link válido",
+                "A lista não tinha nenhum link público válido para baixar.",
+                parent=self.root,
+            )
+            return
+        try:
+            folder = Path(self.download_dir.get())
+            _save_settings({**_load_settings(), "download_dir": str(folder)})
+            folder.mkdir(parents=True, exist_ok=True)
+            if not folder.is_dir():
+                raise OSError("A pasta escolhida não está disponível.")
+        except OSError as exc:
+            messagebox.showerror("Verifique a pasta", str(exc), parent=self.root)
+            return
+        if invalid:
+            messagebox.showinfo(
+                "Alguns links ignorados",
+                f"{invalid} item(ns) da lista não eram links válidos e foram ignorados. "
+                f"{len(valid)} link(s) serão baixados.",
+                parent=self.root,
+            )
+        self.cancel_requested = False
+        self._start_work(f"Baixando 1 de {len(valid)}…", allow_cancel=True)
+        threading.Thread(
+            target=self._download_batch_worker,
+            args=(
+                valid,
+                folder,
+                self.quality.get(),
+                self.format.get(),
+                self.use_chrome_session.get(),
+                self.chrome_cookie_file.get().strip(),
+            ),
+            daemon=True,
+        ).start()
+
+    def _download_batch_worker(
+        self,
+        links: list[str],
+        folder: Path,
+        quality: str,
+        media_format: str,
+        use_chrome_session: bool = False,
+        chrome_cookie_file: str = "",
+    ) -> None:
+        all_outputs: list[Path] = []
+        failures: list[str] = []
+        total = len(links)
+        for index, link in enumerate(links, start=1):
+            if self.cancel_requested:
+                break
+            self.root.after(
+                0,
+                lambda i=index: (
+                    self.status.set(f"Baixando {i} de {total}…"),
+                    self.download_detail.set(f"Link {i} de {total}"),
+                    self.progress.configure(value=0),
+                    self.progress_percent.configure(text=""),
+                ),
+            )
+            started_at = time.time()
+            try:
+                safe_link = validate_url(link)
+                session, cookie_file, _warning = _resolve_chrome_session(
+                    safe_link, use_chrome_session, chrome_cookie_file
+                )
+                options = self._build_download_options(
+                    safe_link, folder, quality, media_format, session, cookie_file
+                )
+                outputs = self._download_single(safe_link, folder, quality, media_format, options, started_at)
+                all_outputs.extend(outputs)
+                for path in outputs:
+                    self._last_source_url = safe_link
+                    self.root.after(0, lambda p=path: self._remember_download(p))
+            except Exception as exc:
+                self._cleanup_partial_files(folder, started_at)
+                if self.cancel_requested:
+                    break
+                failures.append(f"• {link}\n   {self._friendly_error(exc)}")
+        self.root.after(
+            0,
+            lambda done=all_outputs, failed=failures: self._batch_finished(done, failed),
+        )
+
+    def _batch_finished(self, outputs: list[Path], failures: list[str]) -> None:
+        self.working = False
+        self.cancel_button.pack_forget()
+        self.cancel_button.configure(state="normal")
+        self.progress.configure(value=100 if outputs else 0)
+        self.progress_percent.configure(text="100%" if outputs else "")
+        saved = len(outputs)
+        failed = len(failures)
+        if self.cancel_requested and not outputs:
+            self.status.set("Fila cancelada")
+            self.download_detail.set("Nenhum arquivo foi baixado.")
+        else:
+            self.status.set(f"Fila concluída · {saved} arquivo(s)")
+            self.download_detail.set(
+                f"{saved} baixado(s)" + (f", {failed} com erro" if failed else "")
+            )
+        if outputs:
+            self._show_preview(outputs)
+        self._sync_buttons()
+        summary = f"{saved} arquivo(s) baixado(s) com sucesso."
+        if failures:
+            summary += f"\n\n{failed} link(s) não baixaram:\n" + "\n".join(failures[:12])
+            if failed > 12:
+                summary += f"\n… e mais {failed - 12}."
+        if outputs:
+            messagebox.showinfo("Fila concluída", summary, parent=self.root)
+        else:
+            messagebox.showerror("Fila sem downloads", summary, parent=self.root)
+
+    def _build_download_options(
+        self,
+        safe_url: str,
+        folder: Path,
+        quality: str,
+        media_format: str,
+        use_chrome_session: bool,
+        chrome_cookie_file: str,
+    ) -> dict[str, Any]:
+        options = _base_options(safe_url, use_chrome_session, chrome_cookie_file)
+        options.update({
+            "format": "bestaudio/best" if media_format == "MP3" else _format_selector(quality, media_format),
+            "paths": {"home": str(folder)},
+            "outtmpl": {"default": "%(title).90B [%(id)s].%(ext)s"},
+            "merge_output_format": "mp4",
+            "progress_hooks": [self._progress_hook],
+        })
+        if media_format == "MP3":
+            options["postprocessors"] = [{
+                "key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"
+            }]
+        return options
+
+    def _download_single(
+        self,
+        safe_url: str,
+        folder: Path,
+        quality: str,
+        media_format: str,
+        options: dict[str, Any],
+        started_at: float,
+    ) -> list[Path]:
+        """Download one link and return the saved files, raising on failure."""
+        import yt_dlp
+        from yt_dlp.utils import DownloadError
+
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = _extract_public_info(ydl, safe_url)
+            if not isinstance(info, dict):
+                raise DownloadError("Não encontrei um vídeo neste link.")
+            _check_content_scope(info, safe_url)
+            metadata = _safe_metadata(info, safe_url)
+            effective_format = "Imagem" if metadata["media_kind"] == "image" else media_format
+            entries = _media_entries(info)
+            outputs: list[Path] = []
+            if metadata.get("is_collection"):
+                # yt-dlp downloads video entries in a carousel. Photo
+                # entries have no video format, so download their best
+                # public thumbnail directly using the original post as
+                # the referrer.
+                if effective_format != "Imagem" and any(entry.get("formats") for entry in entries):
+                    ydl.extract_info(safe_url, download=True)
+                    outputs.extend(_new_download_files(folder, started_at))
+                for index, entry in enumerate(entries, start=1):
+                    if not _looks_like_image(entry, safe_url):
+                        continue
+                    image_url = _best_thumbnail_url(entry)
+                    if not image_url:
+                        continue
+                    entry_id = str(entry.get("id") or index)
+                    title = str(entry.get("title") or metadata.get("title") or "Instagram")
+                    outputs.append(_download_image_url(
+                        image_url,
+                        safe_url,
+                        folder,
+                        f"{index:02d} - {_safe_image_name(title)} [{entry_id}]",
+                    ))
+                outputs = list(dict.fromkeys(outputs))
+                if not outputs:
+                    raise DownloadError("Não encontrei arquivos neste carrossel.")
+            elif metadata["media_kind"] == "image":
+                image_url = _best_thumbnail_url(info)
+                if not image_url:
+                    raise DownloadError("O Instagram não forneceu a imagem deste post.")
+                post_id = str(info.get("id") or "post")
+                outputs = [_download_image_url(
+                    image_url,
+                    safe_url,
+                    folder,
+                    f"{_safe_image_name(info.get('title') or 'Instagram')} [{post_id}]",
+                )]
+            elif info.get("_cliplink_direct_url"):
+                direct_options = dict(options)
+                direct_options.update({
+                    "paths": {"home": str(folder)},
+                    "outtmpl": {"default": f"{_safe_image_name(metadata['title'], 'ClipLink')} [%(id)s].%(ext)s"},
+                    "http_headers": {
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/146 Safari/537.36",
+                        "Referer": safe_url,
+                    },
+                })
+                direct_url = _select_direct_media_url(info, quality)
+                if not direct_url:
+                    raise DownloadError("O site não forneceu um arquivo de mídia pública.")
+                if info.get("_cliplink_generic_adapter"):
+                    try:
+                        direct_url = validate_url(direct_url)
+                    except ValueError as exc:
+                        raise DownloadError("O site forneceu um endereço de mídia pública inválido.") from exc
+                else:
+                    direct_host = _site_host(direct_url)
+                    if direct_host not in {_PRIVATE_PLAYER_HOST, _PRIVATE_CDN_PLAYER_HOST} and not direct_host.endswith(f".{_PRIVATE_CDN_SUFFIX}"):
+                        raise DownloadError("O site forneceu um endereço de mídia não autorizado.")
+                with yt_dlp.YoutubeDL(direct_options) as direct_ydl:
+                    downloaded_info = direct_ydl.extract_info(direct_url, download=True)
+                    if not isinstance(downloaded_info, dict):
+                        raise DownloadError("O download não foi concluído.")
+                    output = _confine_output_path(Path(direct_ydl.prepare_filename(downloaded_info)), folder)
+                if effective_format == "MP3":
+                    output = _confine_output_path(output.with_suffix(".mp3"), folder)
+                elif output.suffix.lower() not in {".mp4", ".m4v"}:
+                    merged = output.with_suffix(".mp4")
+                    if merged.exists():
+                        output = _confine_output_path(merged, folder)
+                if not output.exists():
+                    candidates = _new_download_files(folder, started_at)
+                    if not candidates:
+                        raise DownloadError("Não encontrei o arquivo final na pasta escolhida.")
+                    output = _confine_output_path(candidates[-1], folder)
+                outputs = [output]
+            else:
+                info = ydl.extract_info(safe_url, download=True)
+                if not isinstance(info, dict):
+                    raise DownloadError("O download não foi concluído.")
+                output = _confine_output_path(Path(ydl.prepare_filename(info)), folder)
+                if effective_format == "MP3":
+                    output = _confine_output_path(output.with_suffix(".mp3"), folder)
+                elif output.suffix.lower() not in {".mp4", ".m4v"}:
+                    merged = output.with_suffix(".mp4")
+                    if merged.exists():
+                        output = _confine_output_path(merged, folder)
+                if not output.exists():
+                    candidates = _new_download_files(folder, started_at)
+                    if not candidates:
+                        raise DownloadError("Não encontrei o arquivo final na pasta escolhida.")
+                    output = _confine_output_path(candidates[-1], folder)
+                outputs = [output]
+        return outputs
+
     def _download_worker(
         self,
         safe_url: str,
@@ -2869,127 +3167,15 @@ class ClipLinkApp:
         started_at = time.time()
         session_warning = ""
         try:
-            import yt_dlp
-            from yt_dlp.utils import DownloadError
-
             # Resolve again at the point of download to avoid relying on the earlier inspection.
             safe_url = validate_url(safe_url)
             use_chrome_session, chrome_cookie_file, session_warning = _resolve_chrome_session(
                 safe_url, use_chrome_session, chrome_cookie_file
             )
-            options = _base_options(safe_url, use_chrome_session, chrome_cookie_file)
-            options.update({
-                "format": "bestaudio/best" if media_format == "MP3" else _format_selector(quality, media_format),
-                "paths": {"home": str(folder)},
-                "outtmpl": {"default": "%(title).90B [%(id)s].%(ext)s"},
-                "merge_output_format": "mp4",
-                "progress_hooks": [self._progress_hook],
-            })
-            if media_format == "MP3":
-                options["postprocessors"] = [{
-                    "key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"
-                }]
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = _extract_public_info(ydl, safe_url)
-                if not isinstance(info, dict):
-                    raise DownloadError("Não encontrei um vídeo neste link.")
-                _check_content_scope(info, safe_url)
-                metadata = _safe_metadata(info, safe_url)
-                effective_format = "Imagem" if metadata["media_kind"] == "image" else media_format
-                entries = _media_entries(info)
-                outputs: list[Path] = []
-                if metadata.get("is_collection"):
-                    # yt-dlp downloads video entries in a carousel. Photo
-                    # entries have no video format, so download their best
-                    # public thumbnail directly using the original post as
-                    # the referrer.
-                    if effective_format != "Imagem" and any(entry.get("formats") for entry in entries):
-                        ydl.extract_info(safe_url, download=True)
-                        outputs.extend(_new_download_files(folder, started_at))
-                    for index, entry in enumerate(entries, start=1):
-                        if not _looks_like_image(entry, safe_url):
-                            continue
-                        image_url = _best_thumbnail_url(entry)
-                        if not image_url:
-                            continue
-                        entry_id = str(entry.get("id") or index)
-                        title = str(entry.get("title") or metadata.get("title") or "Instagram")
-                        outputs.append(_download_image_url(
-                            image_url,
-                            safe_url,
-                            folder,
-                            f"{index:02d} - {_safe_image_name(title)} [{entry_id}]",
-                        ))
-                    outputs = list(dict.fromkeys(outputs))
-                    if not outputs:
-                        raise DownloadError("Não encontrei arquivos neste carrossel.")
-                elif metadata["media_kind"] == "image":
-                    image_url = _best_thumbnail_url(info)
-                    if not image_url:
-                        raise DownloadError("O Instagram não forneceu a imagem deste post.")
-                    post_id = str(info.get("id") or "post")
-                    outputs = [_download_image_url(
-                        image_url,
-                        safe_url,
-                        folder,
-                        f"{_safe_image_name(info.get('title') or 'Instagram')} [{post_id}]",
-                    )]
-                elif info.get("_cliplink_direct_url"):
-                    direct_options = dict(options)
-                    direct_options.update({
-                        "paths": {"home": str(folder)},
-                        "outtmpl": {"default": f"{_safe_image_name(metadata['title'], 'ClipLink')} [%(id)s].%(ext)s"},
-                        "http_headers": {
-                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/146 Safari/537.36",
-                            "Referer": safe_url,
-                        },
-                    })
-                    direct_url = _select_direct_media_url(info, quality)
-                    if not direct_url:
-                        raise DownloadError("O site não forneceu um arquivo de mídia pública.")
-                    if info.get("_cliplink_generic_adapter"):
-                        try:
-                            direct_url = validate_url(direct_url)
-                        except ValueError as exc:
-                            raise DownloadError("O site forneceu um endereço de mídia pública inválido.") from exc
-                    else:
-                        direct_host = _site_host(direct_url)
-                        if direct_host not in {_PRIVATE_PLAYER_HOST, _PRIVATE_CDN_PLAYER_HOST} and not direct_host.endswith(f".{_PRIVATE_CDN_SUFFIX}"):
-                            raise DownloadError("O site forneceu um endereço de mídia não autorizado.")
-                    with yt_dlp.YoutubeDL(direct_options) as direct_ydl:
-                        downloaded_info = direct_ydl.extract_info(direct_url, download=True)
-                        if not isinstance(downloaded_info, dict):
-                            raise DownloadError("O download não foi concluído.")
-                        output = _confine_output_path(Path(direct_ydl.prepare_filename(downloaded_info)), folder)
-                    if effective_format == "MP3":
-                        output = _confine_output_path(output.with_suffix(".mp3"), folder)
-                    elif output.suffix.lower() not in {".mp4", ".m4v"}:
-                        merged = output.with_suffix(".mp4")
-                        if merged.exists():
-                            output = _confine_output_path(merged, folder)
-                    if not output.exists():
-                        candidates = _new_download_files(folder, started_at)
-                        if not candidates:
-                            raise DownloadError("Não encontrei o arquivo final na pasta escolhida.")
-                        output = _confine_output_path(candidates[-1], folder)
-                    outputs = [output]
-                else:
-                    info = ydl.extract_info(safe_url, download=True)
-                    if not isinstance(info, dict):
-                        raise DownloadError("O download não foi concluído.")
-                    output = _confine_output_path(Path(ydl.prepare_filename(info)), folder)
-                    if effective_format == "MP3":
-                        output = _confine_output_path(output.with_suffix(".mp3"), folder)
-                    elif output.suffix.lower() not in {".mp4", ".m4v"}:
-                        merged = output.with_suffix(".mp4")
-                        if merged.exists():
-                            output = _confine_output_path(merged, folder)
-                    if not output.exists():
-                        candidates = _new_download_files(folder, started_at)
-                        if not candidates:
-                            raise DownloadError("Não encontrei o arquivo final na pasta escolhida.")
-                        output = _confine_output_path(candidates[-1], folder)
-                    outputs = [output]
+            options = self._build_download_options(
+                safe_url, folder, quality, media_format, use_chrome_session, chrome_cookie_file
+            )
+            outputs = self._download_single(safe_url, folder, quality, media_format, options, started_at)
             self.root.after(0, lambda paths=outputs: self._download_success(paths))
         except Exception as exc:
             self._cleanup_partial_files(folder, started_at)

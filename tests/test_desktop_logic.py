@@ -39,6 +39,7 @@ from desktop_app import (
     _saved_preset,
     _VALID_FORMATS,
     QUALITY_PRESETS,
+    _split_links,
     _preview_urls,
     _save_history,
     _write_lab_report,
@@ -142,6 +143,93 @@ class DesktopLogicTests(unittest.TestCase):
             self.assertEqual(_saved_preset("format", _VALID_FORMATS, "MP4"), "MP4")
         with patch("desktop_app._load_settings", return_value={}):
             self.assertEqual(_saved_preset("quality", QUALITY_PRESETS, "Melhor disponível"), "Melhor disponível")
+
+    def test_split_links_extracts_and_dedupes_links(self):
+        self.assertEqual(
+            _split_links("https://a.com/1  https://b.com/2"),
+            ["https://a.com/1", "https://b.com/2"],
+        )
+        self.assertEqual(
+            _split_links("https://a.com/1\nhttps://b.com/2\nhttps://a.com/1"),
+            ["https://a.com/1", "https://b.com/2"],
+        )
+        self.assertEqual(_split_links("texto com https://x.com/v, no meio"), ["https://x.com/v"])
+        self.assertEqual(_split_links("nenhum link aqui"), [])
+        self.assertEqual(_split_links("ftp://a.com/x javascript:alert(1)"), [])
+
+    def test_batch_worker_downloads_each_link_and_collects_failures(self):
+        from pathlib import Path as _P
+
+        app = object.__new__(ClipLinkApp)
+        app.cancel_requested = False
+        app._last_source_url = ""
+        calls = []
+        finished = {}
+
+        def fake_single(url, folder, quality, fmt, options, started_at):
+            calls.append(url)
+            if "ruim" in url:
+                raise ValueError("falhou de propósito")
+            return [_P(f"/saida/{len(calls)}.mp4")]
+
+        app._download_single = fake_single
+        app._build_download_options = lambda *a, **k: {}
+        app._cleanup_partial_files = lambda folder, started: None
+        app._friendly_error = lambda exc: str(exc)
+        app.root = type("R", (), {"after": staticmethod(lambda delay, fn: fn())})()
+        app.status = type("S", (), {"set": staticmethod(lambda v: None)})()
+        app.download_detail = type("S", (), {"set": staticmethod(lambda v: None)})()
+        app.progress = type("P", (), {"configure": staticmethod(lambda **k: None)})()
+        app.progress_percent = type("P", (), {"configure": staticmethod(lambda **k: None)})()
+        app._remember_download = lambda path: None
+
+        def fake_finished(outputs, failures):
+            finished["outputs"] = outputs
+            finished["failures"] = failures
+
+        app._batch_finished = fake_finished
+        with patch("desktop_app.validate_url", side_effect=lambda u: u):
+            app._download_batch_worker(
+                ["https://ok.com/1", "https://ruim.com/2", "https://ok.com/3"],
+                _P("/pasta"), "Melhor disponível", "MP4", False, "",
+            )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(finished["outputs"]), 2)
+        self.assertEqual(len(finished["failures"]), 1)
+        self.assertIn("ruim.com/2", finished["failures"][0])
+
+    def test_batch_worker_stops_when_cancelled(self):
+        from pathlib import Path as _P
+
+        app = object.__new__(ClipLinkApp)
+        app.cancel_requested = False
+        app._last_source_url = ""
+        calls = []
+        finished = {}
+
+        def fake_single(url, folder, quality, fmt, options, started_at):
+            calls.append(url)
+            app.cancel_requested = True  # user cancels after the first item
+            return [_P("/saida/1.mp4")]
+
+        app._download_single = fake_single
+        app._build_download_options = lambda *a, **k: {}
+        app._cleanup_partial_files = lambda folder, started: None
+        app._friendly_error = lambda exc: str(exc)
+        app.root = type("R", (), {"after": staticmethod(lambda delay, fn: fn())})()
+        app.status = type("S", (), {"set": staticmethod(lambda v: None)})()
+        app.download_detail = type("S", (), {"set": staticmethod(lambda v: None)})()
+        app.progress = type("P", (), {"configure": staticmethod(lambda **k: None)})()
+        app.progress_percent = type("P", (), {"configure": staticmethod(lambda **k: None)})()
+        app._remember_download = lambda path: None
+        app._batch_finished = lambda outputs, failures: finished.update(outputs=outputs, failures=failures)
+        with patch("desktop_app.validate_url", side_effect=lambda u: u):
+            app._download_batch_worker(
+                ["https://a.com/1", "https://a.com/2", "https://a.com/3"],
+                _P("/pasta"), "Melhor disponível", "MP4", False, "",
+            )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(finished["outputs"]), 1)
 
     def test_format_selector_respects_selected_height(self):
         self.assertEqual(_format_selector("720p"), "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b")
