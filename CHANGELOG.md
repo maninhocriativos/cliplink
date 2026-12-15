@@ -4,6 +4,8 @@
 
 - O botão "Colar" agora cola e já analisa o link numa ação só, quando o conteúdo da área de transferência é um link válido; se não for, apenas cola.
 - O formato (MP4/MP3/Imagem) e a qualidade escolhidos passam a ser lembrados entre as sessões.
+- O histórico de downloads passou a guardar o link de origem: cada item recente ganha um botão "Baixar de novo" que recoloca o link e reanalisa. Links salvos antigos (sem URL) continuam só com "Abrir".
+- A mensagem de conclusão virou um diálogo com "Abrir arquivo" e "Abrir pasta", em vez de só informar o caminho.
 
 - Alcance ampliado para páginas sem extrator dedicado, com três padrões novos: blocos `VideoObject` em JSON-LD (`contentUrl`/`embedUrl`), chaves de player no JSON da própria página (`file`, `src`, `hls`, `videoUrl`...) e um nível de `<iframe>` de player.
 - As chaves de player resolvem endpoints de streaming sem extensão (`/api/stream?id=...`), que a varredura por `.mp4`/`.m3u8` não enxergava.

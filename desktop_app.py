@@ -204,12 +204,16 @@ def _load_history(path: Path) -> list[dict[str, str]]:
         file_path = Path(item["path"])
         if not file_path.is_file():
             continue
-        items.append({
+        entry = {
             "title": str(item.get("title") or file_path.name)[:180],
             "platform": str(item.get("platform") or "Vídeo")[:40],
             "path": str(file_path),
             "saved_at": str(item.get("saved_at") or "")[:32],
-        })
+        }
+        raw_url = item.get("url")
+        if isinstance(raw_url, str) and raw_url.strip()[:8].lower().startswith(("http://", "https:")):
+            entry["url"] = raw_url.strip()[:2048]
+        items.append(entry)
         if len(items) >= MAX_HISTORY_ITEMS:
             break
     return items
@@ -1734,6 +1738,7 @@ class ClipLinkApp:
         self.chrome_cookie_file = tk.StringVar(value=saved_cookie_file)
         self.lab_report = tk.StringVar(value="")
         self.session_warning = ""
+        self._last_source_url = ""
         self.lab_report_path: Path | None = None
         self.current_metadata: dict[str, Any] | None = None
         self.history_path = _history_file()
@@ -2296,6 +2301,12 @@ class ClipLinkApp:
             tk.Label(details, text=detail_text, bg=PANEL_SOFT, fg=MUTED,
                      font=("Segoe UI", 7), anchor="w").pack(anchor="w", pady=(2, 0))
             self._text_button(row, "Abrir", lambda entry=item: self._open_history_item(entry), compact=True).pack(side="right", padx=(8, 0))
+            if item.get("url"):
+                self._text_button(
+                    row, "Baixar de novo",
+                    lambda entry=item: self._redownload_history_item(entry),
+                    compact=True,
+                ).pack(side="right", padx=(8, 0))
 
     def _open_path(self, path: Path) -> None:
         if not path.exists():
@@ -2320,6 +2331,15 @@ class ClipLinkApp:
     def _open_history_item(self, item: dict[str, str]) -> None:
         self._open_path(Path(item["path"]))
 
+    def _redownload_history_item(self, item: dict[str, str]) -> None:
+        url = str(item.get("url") or "").strip()
+        if not url or self.working:
+            return
+        self.url.set(url)
+        self.url_entry.focus_set()
+        self.url_entry.icursor("end")
+        self._inspect()
+
     def _clear_history(self) -> None:
         if not self.history:
             return
@@ -2332,13 +2352,16 @@ class ClipLinkApp:
 
     def _remember_download(self, path: Path) -> None:
         metadata = self.current_metadata or {}
+        entry = {
+            "title": str(metadata.get("title") or path.name),
+            "platform": str(metadata.get("platform") or "Vídeo"),
+            "path": str(path),
+            "saved_at": time.strftime("%d/%m/%Y %H:%M"),
+        }
+        if getattr(self, "_last_source_url", ""):
+            entry["url"] = self._last_source_url
         self.history = [
-            {
-                "title": str(metadata.get("title") or path.name),
-                "platform": str(metadata.get("platform") or "Vídeo"),
-                "path": str(path),
-                "saved_at": time.strftime("%d/%m/%Y %H:%M"),
-            },
+            entry,
             *[item for item in self.history if item.get("path") != str(path)],
         ][:MAX_HISTORY_ITEMS]
         self.last_download = path
@@ -2819,6 +2842,7 @@ class ClipLinkApp:
             messagebox.showerror("Verifique o link ou a pasta", str(exc), parent=self.root)
             return
         self.cancel_requested = False
+        self._last_source_url = safe_url
         self._start_work("Preparando download…", allow_cancel=True)
         threading.Thread(
             target=self._download_worker,
@@ -3045,11 +3069,65 @@ class ClipLinkApp:
             if self.lab_report_path and _append_lab_evidence(self.lab_report_path, path):
                 self.lab_report.set(f"Evidências adicionadas ao relatório: {len(saved_paths)} arquivo(s)")
         self._sync_buttons()
+        self._show_completion_dialog(saved_paths)
+
+    def _show_completion_dialog(self, saved_paths: list[Path]) -> None:
+        """Confirm the save and offer to open the file or its folder directly."""
+        folder = saved_paths[0].parent
         if len(saved_paths) == 1:
-            message = f"Download concluído em:\n{saved_paths[0]}"
+            headline = "Download concluído"
+            detail = str(saved_paths[0])
         else:
-            message = "Download concluído. Arquivos salvos:\n" + "\n".join(str(path) for path in saved_paths)
-        messagebox.showinfo("Arquivo(s) salvo(s)", message, parent=self.root)
+            headline = f"{len(saved_paths)} arquivos concluídos"
+            detail = f"Salvos em:\n{folder}"
+
+        dialog = tk.Toplevel(self.root, bg=PANEL)
+        dialog.title("ClipLink")
+        dialog.configure(padx=22, pady=20)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        tk.Label(dialog, text=headline, bg=PANEL, fg=ACCENT,
+                 font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        tk.Label(dialog, text=detail, bg=PANEL, fg=TEXT, justify="left",
+                 font=("Segoe UI", 9), wraplength=420).pack(anchor="w", pady=(8, 16))
+
+        buttons = tk.Frame(dialog, bg=PANEL)
+        buttons.pack(fill="x")
+
+        def close() -> None:
+            dialog.destroy()
+
+        def open_file() -> None:
+            close()
+            self._open_path(saved_paths[0])
+
+        def open_folder() -> None:
+            close()
+            self._open_path(folder)
+
+        tk.Button(buttons, text="Fechar", command=close, relief="flat", bd=0,
+                  cursor="hand2", bg=PANEL_SOFT, fg=MUTED, activebackground=PANEL_SOFT,
+                  font=("Segoe UI", 9, "bold"), padx=14, pady=8).pack(side="right")
+        tk.Button(buttons, text="Abrir pasta", command=open_folder, relief="flat", bd=0,
+                  cursor="hand2", bg=PANEL_SOFT, fg=TEXT, activebackground=PANEL_SOFT,
+                  activeforeground=ACCENT, font=("Segoe UI", 9, "bold"),
+                  padx=14, pady=8).pack(side="right", padx=(0, 8))
+        if len(saved_paths) == 1:
+            tk.Button(buttons, text="Abrir arquivo", command=open_file, relief="flat", bd=0,
+                      cursor="hand2", bg=ACCENT, fg=BG, activebackground=ACCENT_HOVER,
+                      activeforeground=BG, font=("Segoe UI", 9, "bold"),
+                      padx=14, pady=8).pack(side="right", padx=(0, 8))
+
+        dialog.bind("<Escape>", lambda _event: close())
+        dialog.update_idletasks()
+        try:
+            px, py = self.root.winfo_rootx(), self.root.winfo_rooty()
+            pw, ph = self.root.winfo_width(), self.root.winfo_height()
+            w, h = dialog.winfo_width(), dialog.winfo_height()
+            dialog.geometry(f"+{px + (pw - w) // 2}+{py + (ph - h) // 2}")
+        except tk.TclError:
+            pass
+        dialog.focus_set()
 
     def _start_work(self, text: str, allow_cancel: bool = False) -> None:
         self.working = True
