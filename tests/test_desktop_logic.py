@@ -40,6 +40,7 @@ from desktop_app import (
     _VALID_FORMATS,
     QUALITY_PRESETS,
     _split_links,
+    _parse_item_selection,
     _preview_urls,
     _save_history,
     _write_lab_report,
@@ -230,6 +231,69 @@ class DesktopLogicTests(unittest.TestCase):
             )
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(finished["outputs"]), 1)
+
+    def test_parse_item_selection_handles_lists_ranges_and_bounds(self):
+        self.assertIsNone(_parse_item_selection("todos", 5))
+        self.assertIsNone(_parse_item_selection("", 5))
+        self.assertIsNone(_parse_item_selection("abc", 5))
+        self.assertEqual(_parse_item_selection("1,3,5", 5), {1, 3, 5})
+        self.assertEqual(_parse_item_selection("1-3", 5), {1, 2, 3})
+        self.assertEqual(_parse_item_selection("2, 4-5, 9", 5), {2, 4, 5})
+        self.assertEqual(_parse_item_selection("3-1", 5), {1, 2, 3})
+
+    def test_carousel_download_keeps_only_the_selected_images(self):
+        import desktop_app as da
+
+        entries = [
+            {"id": f"e{i}", "title": f"Foto {i}", "thumbnail": f"https://cdn/{i}.jpg"}
+            for i in range(1, 6)
+        ]
+        info = {"_type": "playlist", "entries": entries, "title": "Carrossel"}
+        metadata = {"media_kind": "video", "is_collection": True, "title": "Carrossel"}
+        taken = []
+
+        def fake_image(image_url, source_url, folder, name):
+            taken.append(name)
+            return Path(folder) / f"{name}.jpg"
+
+        app = object.__new__(ClipLinkApp)
+        with patch.object(da, "_extract_public_info", return_value=info), \
+                patch.object(da, "_check_content_scope", lambda *a, **k: None), \
+                patch.object(da, "_safe_metadata", return_value=metadata), \
+                patch.object(da, "_media_entries", return_value=entries), \
+                patch.object(da, "_looks_like_image", lambda *a, **k: True), \
+                patch.object(da, "_best_thumbnail_url", lambda e: e["thumbnail"]), \
+                patch.object(da, "_download_image_url", side_effect=fake_image):
+            outputs = app._download_single(
+                "https://www.instagram.com/p/x/", Path("/pasta"),
+                "Melhor disponível", "Imagem", {}, 0.0, {2, 4},
+            )
+        self.assertEqual(len(outputs), 2)
+        self.assertTrue(all(name.startswith(("02", "04")) for name in taken), taken)
+
+    def test_carousel_download_without_selection_keeps_every_image(self):
+        import desktop_app as da
+
+        entries = [
+            {"id": f"e{i}", "title": f"Foto {i}", "thumbnail": f"https://cdn/{i}.jpg"}
+            for i in range(1, 4)
+        ]
+        info = {"_type": "playlist", "entries": entries, "title": "Carrossel"}
+        metadata = {"media_kind": "video", "is_collection": True, "title": "Carrossel"}
+
+        app = object.__new__(ClipLinkApp)
+        with patch.object(da, "_extract_public_info", return_value=info), \
+                patch.object(da, "_check_content_scope", lambda *a, **k: None), \
+                patch.object(da, "_safe_metadata", return_value=metadata), \
+                patch.object(da, "_media_entries", return_value=entries), \
+                patch.object(da, "_looks_like_image", lambda *a, **k: True), \
+                patch.object(da, "_best_thumbnail_url", lambda e: e["thumbnail"]), \
+                patch.object(da, "_download_image_url", side_effect=lambda u, s, f, n: Path(f) / f"{n}.jpg"):
+            outputs = app._download_single(
+                "https://www.instagram.com/p/x/", Path("/pasta"),
+                "Melhor disponível", "Imagem", {}, 0.0, None,
+            )
+        self.assertEqual(len(outputs), 3)
 
     def test_format_selector_respects_selected_height(self):
         self.assertEqual(_format_selector("720p"), "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b")

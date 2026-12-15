@@ -6,6 +6,7 @@
 - O formato (MP4/MP3/Imagem) e a qualidade escolhidos passam a ser lembrados entre as sessões.
 - O histórico de downloads passou a guardar o link de origem: cada item recente ganha um botão "Baixar de novo" que recoloca o link e reanalisa. Links salvos antigos (sem URL) continuam só com "Abrir".
 - A mensagem de conclusão virou um diálogo com "Abrir arquivo" e "Abrir pasta", em vez de só informar o caminho.
+- Carrossel do Instagram: ao analisar um post com vários itens, um campo "Baixar itens do carrossel" permite escolher quais baixar por posição (ex.: 1,3 ou 2-4) ou "todos". A prévia numera cada item para orientar a escolha; a seleção vale para fotos e vídeos do carrossel.
 - Fila de downloads: cole vários links (separados por espaço ou quebra de linha) e o ClipLink baixa todos em sequência, com o formato e a qualidade escolhidos. O botão mostra "Baixar lista (N)", o status indica "Baixando N de M", a fila pode ser cancelada e, ao fim, um resumo lista o que baixou e o que falhou. Links inválidos na lista são ignorados com aviso.
 
 - Alcance ampliado para páginas sem extrator dedicado, com três padrões novos: blocos `VideoObject` em JSON-LD (`contentUrl`/`embedUrl`), chaves de player no JSON da própria página (`file`, `src`, `hls`, `videoUrl`...) e um nível de `<iframe>` de player.

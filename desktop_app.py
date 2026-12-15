@@ -244,6 +244,33 @@ def _quiet_logger() -> Any:
     return QuietLogger()
 
 
+def _parse_item_selection(text: str, count: int) -> set[int] | None:
+    """Turn '1,3,5' or '1-3' into 1-based indices; None means every item.
+
+    Values outside 1..count are dropped. Empty text, 'todos'/'all' or no valid
+    number returns None so the whole carousel is downloaded.
+    """
+    cleaned = (text or "").strip().lower()
+    if not cleaned or cleaned in {"todos", "todas", "all", "tudo", "*"}:
+        return None
+    chosen: set[int] = set()
+    for part in re.split(r"[,\s]+", cleaned):
+        part = part.strip()
+        if not part:
+            continue
+        range_match = re.fullmatch(r"(\d+)\s*-\s*(\d+)", part)
+        if range_match:
+            start, end = int(range_match.group(1)), int(range_match.group(2))
+            for value in range(min(start, end), max(start, end) + 1):
+                if 1 <= value <= count:
+                    chosen.add(value)
+        elif part.isdigit():
+            value = int(part)
+            if 1 <= value <= count:
+                chosen.add(value)
+    return chosen or None
+
+
 def _split_links(text: str) -> list[str]:
     """Pull the http(s) links out of pasted text, de-duplicated, order kept."""
     found: list[str] = []
@@ -1750,6 +1777,9 @@ class ClipLinkApp:
         self.lab_report = tk.StringVar(value="")
         self.session_warning = ""
         self._last_source_url = ""
+        self._carousel_selection: set[int] | None = None
+        self.carousel_count = 0
+        self.carousel_selection_var = tk.StringVar(value="todos")
         self.lab_report_path: Path | None = None
         self.current_metadata: dict[str, Any] | None = None
         self.history_path = _history_file()
@@ -2121,7 +2151,37 @@ class ClipLinkApp:
         self.preview_prev_button.pack(side="left")
         self.preview_next_button = self._text_button(navigation, "Próximo ›", self._preview_next, compact=True)
         self.preview_next_button.pack(side="left", padx=(7, 0))
+
+        self.carousel_row = tk.Frame(body, bg=PANEL)
+        tk.Label(self.carousel_row, text="BAIXAR ITENS DO CARROSSEL", bg=PANEL, fg=MUTED,
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(10, 4))
+        entry_wrap = tk.Frame(self.carousel_row, bg=PANEL_SOFT, highlightthickness=1, highlightbackground=BORDER)
+        entry_wrap.pack(fill="x")
+        tk.Entry(entry_wrap, textvariable=self.carousel_selection_var, bg=PANEL_SOFT, fg=TEXT,
+                 insertbackground=ACCENT, relief="flat", bd=0, font=("Segoe UI", 9),
+                 highlightthickness=0).pack(side="left", fill="x", expand=True, padx=(12, 4), pady=9)
+        self.carousel_hint = tk.Label(self.carousel_row, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 8),
+                                      anchor="w", justify="left")
+        self.carousel_hint.pack(anchor="w", pady=(4, 0))
         self._refresh_preview()
+
+    def _show_carousel_selection(self, count: int) -> None:
+        if not hasattr(self, "carousel_row"):
+            return
+        self.carousel_count = max(count, 0)
+        self.carousel_selection_var.set("todos")
+        self.carousel_hint.configure(
+            text=f"Este post tem {self.carousel_count} itens. Digite \u201ctodos\u201d ou escolha "
+                 f"por posi\u00e7\u00e3o (ex.: 1,3 ou 2-4); use a pr\u00e9via para ver cada n\u00famero."
+        )
+        self.carousel_row.pack(fill="x", pady=(4, 0))
+
+    def _hide_carousel_selection(self) -> None:
+        if not hasattr(self, "carousel_row"):
+            return
+        self.carousel_count = 0
+        if self.carousel_row.winfo_manager():
+            self.carousel_row.pack_forget()
 
     def _refresh_preview(self) -> None:
         if not hasattr(self, "preview_label"):
@@ -2488,6 +2548,7 @@ class ClipLinkApp:
         self.lab_report_path = None
         self.quality.set("Melhor disponível")
         self.quality_combo.configure(values=QUALITY_PRESETS)
+        self._hide_carousel_selection()
         if not self.working:
             self.result_title.configure(text="Os detalhes do vídeo aparecerão aqui")
             self.result_subtitle.configure(text="Plataforma  —     Duração  —     Resolução  —")
@@ -2805,8 +2866,10 @@ class ClipLinkApp:
         }
         if metadata.get("is_collection"):
             self.detected_type.set(f"Tipo detectado: carrossel ({metadata.get('item_count', 0)} itens)")
+            self._show_carousel_selection(int(metadata.get("item_count", 0)))
         else:
             self.detected_type.set(kind_labels.get(metadata.get("media_kind"), "Tipo detectado: conte\u00fado"))
+            self._hide_carousel_selection()
         if metadata.get("media_kind") == "image":
             self.format.set("Imagem")
             self._update_format_buttons()
@@ -2871,6 +2934,12 @@ class ClipLinkApp:
             return
         self.cancel_requested = False
         self._last_source_url = safe_url
+        if self.current_metadata and self.current_metadata.get("is_collection"):
+            self._carousel_selection = _parse_item_selection(
+                self.carousel_selection_var.get(), self.carousel_count
+            )
+        else:
+            self._carousel_selection = None
         self._start_work("Preparando download…", allow_cancel=True)
         threading.Thread(
             target=self._download_worker,
@@ -3047,8 +3116,13 @@ class ClipLinkApp:
         media_format: str,
         options: dict[str, Any],
         started_at: float,
+        selected_items: set[int] | None = None,
     ) -> list[Path]:
-        """Download one link and return the saved files, raising on failure."""
+        """Download one link and return the saved files, raising on failure.
+
+        ``selected_items`` limits an Instagram carousel to the given 1-based
+        positions; ``None`` downloads every item.
+        """
         import yt_dlp
         from yt_dlp.utils import DownloadError
 
@@ -3067,9 +3141,17 @@ class ClipLinkApp:
                 # public thumbnail directly using the original post as
                 # the referrer.
                 if effective_format != "Imagem" and any(entry.get("formats") for entry in entries):
-                    ydl.extract_info(safe_url, download=True)
+                    if selected_items:
+                        video_options = dict(options)
+                        video_options["playlist_items"] = ",".join(str(i) for i in sorted(selected_items))
+                        with yt_dlp.YoutubeDL(video_options) as video_ydl:
+                            video_ydl.extract_info(safe_url, download=True)
+                    else:
+                        ydl.extract_info(safe_url, download=True)
                     outputs.extend(_new_download_files(folder, started_at))
                 for index, entry in enumerate(entries, start=1):
+                    if selected_items and index not in selected_items:
+                        continue
                     if not _looks_like_image(entry, safe_url):
                         continue
                     image_url = _best_thumbnail_url(entry)
@@ -3175,7 +3257,10 @@ class ClipLinkApp:
             options = self._build_download_options(
                 safe_url, folder, quality, media_format, use_chrome_session, chrome_cookie_file
             )
-            outputs = self._download_single(safe_url, folder, quality, media_format, options, started_at)
+            selected = getattr(self, "_carousel_selection", None)
+            outputs = self._download_single(
+                safe_url, folder, quality, media_format, options, started_at, selected
+            )
             self.root.after(0, lambda paths=outputs: self._download_success(paths))
         except Exception as exc:
             self._cleanup_partial_files(folder, started_at)
